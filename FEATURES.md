@@ -62,4 +62,4 @@ This repository is our fork of [elagil/usbpd](https://github.com/elagil/usbpd), 
 
 ## Observation (`OBS`)
 
-- 📋 **OBS-1 Observation hooks**: a tap on every sent and received frame (SOP, direction, outcome) and per-timer overrides, for Portwright's PD log and fault injection.
+- 🚧 **OBS-1 Observation hooks**: a tap on every sent and received frame (SOP, direction, outcome) and per-timer overrides, for Portwright's PD log and fault injection. Done: `Timer::timeout_ms` sets the duration of each `TimerType` (`usbpd/src/timers/mod.rs`). Missing: the frame tap.

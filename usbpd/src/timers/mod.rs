@@ -4,6 +4,14 @@
 pub trait Timer {
     /// Expire after the specified number of milliseconds.
     fn after_millis(milliseconds: u64) -> impl Future<Output = ()>;
+
+    /// The duration of a protocol timer, in milliseconds.
+    ///
+    /// The default is the value [`TimerType::default_ms`] picks from the specified range. Override it to shorten or
+    /// stretch single timers, for example as a test knob, without telling timers apart by their duration.
+    fn timeout_ms(timer_type: TimerType) -> u64 {
+        timer_type.default_ms()
+    }
 }
 
 use core::future::Future;
@@ -11,7 +19,7 @@ use core::future::Future;
 /// Types of timers that are used for timeouts.
 ///
 /// Timer names, parameters and values per PD 3.2 Tab. 6.69 and Tab. 6.68.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[cfg_attr(feature = "defmt", derive(defmt::Format))]
 pub enum TimerType {
     /// BISTContModeTimer (tBISTContMode, 30–60 ms).
@@ -86,48 +94,89 @@ pub enum TimerType {
 }
 
 impl TimerType {
-    /// Create a new timer for a given type.
-    ///
-    /// Per PD 3.2 Tab. 6.68, the timeout is a fixed value within the specified range.
-    pub fn get_timer<TIMER: Timer>(timer_type: TimerType) -> impl Future<Output = ()> {
-        match timer_type {
-            TimerType::BISTContMode => TIMER::after_millis(45),
-            TimerType::ChunkingNotSupported => TIMER::after_millis(45),
-            TimerType::ChunkSenderRequest => TIMER::after_millis(27),
-            TimerType::ChunkSenderResponse => TIMER::after_millis(27),
-            TimerType::CRCReceive => TIMER::after_millis(1),
-            TimerType::DataResetFail => TIMER::after_millis(350),
-            TimerType::DataResetFailUFP => TIMER::after_millis(500),
-            TimerType::DiscoverIdentity => TIMER::after_millis(45),
-            TimerType::HardResetComplete => TIMER::after_millis(5),
-            TimerType::NoResponse => TIMER::after_millis(5000),
-            TimerType::PSHardReset => TIMER::after_millis(30),
-            TimerType::PSSourceOffSpr => TIMER::after_millis(835),
+    /// The duration of this timer in milliseconds: a fixed value within the range of PD 3.2 Tab. 6.68.
+    pub const fn default_ms(self) -> u64 {
+        match self {
+            TimerType::BISTContMode => 45,
+            TimerType::ChunkingNotSupported => 45,
+            TimerType::ChunkSenderRequest => 27,
+            TimerType::ChunkSenderResponse => 27,
+            TimerType::CRCReceive => 1,
+            TimerType::DataResetFail => 350,
+            TimerType::DataResetFailUFP => 500,
+            TimerType::DiscoverIdentity => 45,
+            TimerType::HardResetComplete => 5,
+            TimerType::NoResponse => 5000,
+            TimerType::PSHardReset => 30,
+            TimerType::PSSourceOffSpr => 835,
             #[cfg(feature = "epr")]
-            TimerType::PSSourceOffEpr => TIMER::after_millis(1260),
-            TimerType::PSSourceOnSpr => TIMER::after_millis(435),
-            TimerType::PSTransitionSpr => TIMER::after_millis(500),
+            TimerType::PSSourceOffEpr => 1260,
+            TimerType::PSSourceOnSpr => 435,
+            TimerType::PSTransitionSpr => 500,
             #[cfg(feature = "epr")]
-            TimerType::PSTransitionEpr => TIMER::after_millis(925),
-            TimerType::SenderResponse => TIMER::after_millis(30),
+            TimerType::PSTransitionEpr => 925,
+            TimerType::SenderResponse => 30,
             #[cfg(feature = "epr")]
-            TimerType::SinkEPREnter => TIMER::after_millis(500),
+            TimerType::SinkEPREnter => 500,
             #[cfg(feature = "epr")]
-            TimerType::SinkEPRKeepAlive => TIMER::after_millis(375),
-            TimerType::SinkPPSPeriodic => TIMER::after_millis(5000), // Max. 10 s
-            TimerType::SinkRequest => TIMER::after_millis(100),
-            TimerType::SinkWaitCap => TIMER::after_millis(465),
-            TimerType::SourceCapability => TIMER::after_millis(150),
+            TimerType::SinkEPRKeepAlive => 375,
+            TimerType::SinkPPSPeriodic => 5000, // Max. 10 s
+            TimerType::SinkRequest => 100,
+            TimerType::SinkWaitCap => 465,
+            TimerType::SourceCapability => 150,
             #[cfg(feature = "epr")]
-            TimerType::SourceEPRKeepAlive => TIMER::after_millis(875),
-            TimerType::SourcePPSComm => TIMER::after_millis(13500),
-            TimerType::SinkTx => TIMER::after_millis(18),
-            TimerType::SwapSourceStart => TIMER::after_millis(20),
-            TimerType::VCONNDischarge => TIMER::after_millis(200),
-            TimerType::VCONNOn => TIMER::after_millis(150),
-            TimerType::VDMModeEntry => TIMER::after_millis(45),
-            TimerType::VDMModeExit => TIMER::after_millis(45),
-            TimerType::VDMResponse => TIMER::after_millis(27),
+            TimerType::SourceEPRKeepAlive => 875,
+            TimerType::SourcePPSComm => 13500,
+            TimerType::SinkTx => 18,
+            TimerType::SwapSourceStart => 20,
+            TimerType::VCONNDischarge => 200,
+            TimerType::VCONNOn => 150,
+            TimerType::VDMModeEntry => 45,
+            TimerType::VDMModeExit => 45,
+            TimerType::VDMResponse => 27,
         }
+    }
+
+    /// Create a new timer for a given type, with the duration [`Timer::timeout_ms`] gives.
+    pub fn get_timer<TIMER: Timer>(timer_type: TimerType) -> impl Future<Output = ()> {
+        TIMER::after_millis(TIMER::timeout_ms(timer_type))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::cell::RefCell;
+
+    use super::{Timer, TimerType};
+
+    std::thread_local! {
+        static STARTED_MS: RefCell<std::vec::Vec<u64>> = const { RefCell::new(std::vec::Vec::new()) };
+    }
+
+    /// Records the duration of every timer it starts; SenderResponse is stretched to 100 ms.
+    struct KnobTimer;
+
+    impl Timer for KnobTimer {
+        async fn after_millis(milliseconds: u64) {
+            STARTED_MS.with(|started| started.borrow_mut().push(milliseconds));
+        }
+
+        fn timeout_ms(timer_type: TimerType) -> u64 {
+            match timer_type {
+                TimerType::SenderResponse => 100,
+                other => other.default_ms(),
+            }
+        }
+    }
+
+    #[test]
+    fn timer_override_changes_one_timer_only() {
+        embassy_futures::block_on(async {
+            TimerType::get_timer::<KnobTimer>(TimerType::SenderResponse).await;
+            TimerType::get_timer::<KnobTimer>(TimerType::PSHardReset).await;
+            TimerType::get_timer::<KnobTimer>(TimerType::CRCReceive).await;
+        });
+        // PSHardReset has the same 30 ms default as SenderResponse and keeps it.
+        assert_eq!(STARTED_MS.with(|started| started.borrow().clone()), [100, 30, 1]);
     }
 }

@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- `Timer::timeout_ms` overrides the duration of single protocol timers; `TimerType::default_ms` gives the specified value (`usbpd OBS-1 observation-hooks`).
+
 ### Changed
 
 - Docs name the Portwright repo `portwright` (was `typec_dongle`, renamed).
