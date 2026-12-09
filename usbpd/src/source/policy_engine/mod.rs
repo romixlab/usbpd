@@ -6,6 +6,7 @@ use usbpd_traits::Driver;
 
 use super::device_policy_manager::{CapabilityResponse, Event, Info, SourceDpm};
 use crate::counters::Counter;
+use crate::observe::Observer;
 #[cfg(feature = "epr")]
 pub(crate) mod epr;
 #[cfg(feature = "epr")]
@@ -179,9 +180,9 @@ pub(crate) enum VcsState {
 /// Implementation of the source policy engine.
 /// Per PD 3.2 Sec. 8.3.3.2.
 #[derive(Debug)]
-pub struct Source<DRIVER: Driver, TIMER: Timer, DPM: SourceDpm> {
+pub struct Source<DRIVER: Driver, TIMER: Timer, DPM: SourceDpm, OBS: Observer = ()> {
     pub(crate) device_policy_manager: DPM,
-    pub(crate) protocol_layer: SourceProtocolLayer<DRIVER, TIMER>,
+    pub(crate) protocol_layer: SourceProtocolLayer<DRIVER, TIMER, OBS>,
     pub(crate) hard_reset_counter: Counter,
     pub(crate) caps_counter: Counter,
     pub(crate) state: State,
@@ -213,16 +214,30 @@ impl From<ProtocolError> for Error {
 }
 
 impl<DRIVER: Driver, TIMER: Timer, DPM: SourceDpm> Source<DRIVER, TIMER, DPM> {
-    fn new_protocol_layer(driver: DRIVER) -> SourceProtocolLayer<DRIVER, TIMER> {
-        let header = Header::new_template(DataRole::Dfp, PowerRole::Source, SpecificationRevision::R3_X);
-        SourceProtocolLayer::new(driver, header)
+    /// Create a new source policy engine with a given `driver` and device policy manager (DPM), without an observer.
+    pub fn new(driver: DRIVER, device_policy_manager: DPM, role_swap: bool) -> Self {
+        Self::new_observed(driver, device_policy_manager, role_swap, ())
     }
 
-    /// Create a new source policy engine with a given `driver` and device policy manager (DPM).
-    pub fn new(driver: DRIVER, device_policy_manager: DPM, role_swap: bool) -> Self {
+    /// Create a new source policy engine with dual role capabilities,
+    /// with a given `driver` and device policy manager (DPM), without an observer.
+    pub fn new_dual_role(driver: DRIVER, device_policy_manager: DPM, role_swapped: bool) -> Self {
+        Self::new_dual_role_observed(driver, device_policy_manager, role_swapped, ())
+    }
+}
+
+impl<DRIVER: Driver, TIMER: Timer, DPM: SourceDpm, OBS: Observer> Source<DRIVER, TIMER, DPM, OBS> {
+    /// The header template of a source before any negotiation.
+    fn initial_header() -> Header {
+        Header::new_template(DataRole::Dfp, PowerRole::Source, SpecificationRevision::R3_X)
+    }
+
+    /// Create a new source policy engine with a given `driver`, device policy manager (DPM) and an observer of its
+    /// protocol layer.
+    pub fn new_observed(driver: DRIVER, device_policy_manager: DPM, role_swap: bool, observer: OBS) -> Self {
         Self {
             device_policy_manager,
-            protocol_layer: Self::new_protocol_layer(driver),
+            protocol_layer: SourceProtocolLayer::new(driver, Self::initial_header(), observer),
             hard_reset_counter: Counter::new(crate::counters::CounterType::HardReset),
             caps_counter: Counter::new(crate::counters::CounterType::Caps),
 
@@ -236,38 +251,33 @@ impl<DRIVER: Driver, TIMER: Timer, DPM: SourceDpm> Source<DRIVER, TIMER, DPM> {
         }
     }
 
-    /// Create a new source policy engine with dual role capabilities,
-    /// with a given `driver` and device policy manager (DPM).
-    pub fn new_dual_role(driver: DRIVER, device_policy_manager: DPM, role_swapped: bool) -> Self {
+    /// Create a new source policy engine with dual role capabilities, with a given `driver`, device policy manager
+    /// (DPM) and an observer of its protocol layer.
+    pub fn new_dual_role_observed(
+        driver: DRIVER,
+        device_policy_manager: DPM,
+        role_swapped: bool,
+        observer: OBS,
+    ) -> Self {
         Self {
-            device_policy_manager,
-            protocol_layer: Self::new_protocol_layer(driver),
-            hard_reset_counter: Counter::new(crate::counters::CounterType::HardReset),
-            caps_counter: Counter::new(crate::counters::CounterType::Caps),
-
-            state: State::Startup {
-                role_swap: role_swapped,
-            },
             contract: match role_swapped {
                 true => Contract::Implicit,
                 false => Contract::default(),
             },
-            mode: Mode::default(),
             dual_role: true,
-            vconn_source: true,
-
-            _timer: PhantomData,
+            ..Self::new_observed(driver, device_policy_manager, role_swapped, observer)
         }
     }
 
-    /// Consume the policy engine and return the inner PHY driver and DPM
-    pub fn deconstruct(self) -> (DRIVER, DPM) {
-        (self.protocol_layer.deconstruct(), self.device_policy_manager)
+    /// Consume the policy engine and return the inner PHY driver, the DPM and the observer.
+    pub fn deconstruct(self) -> (DRIVER, DPM, OBS) {
+        let (driver, observer) = self.protocol_layer.0.deconstruct();
+        (driver, self.device_policy_manager, observer)
     }
 
-    /// Set a new driver when re-attached.
+    /// Set a new driver when re-attached. The observer stays.
     pub fn re_attach(&mut self, driver: DRIVER) {
-        self.protocol_layer = Self::new_protocol_layer(driver);
+        self.protocol_layer.re_attach(driver, Self::initial_header());
     }
 
     /// Return to the start state after a detach, so that [`Self::run`] can be called again on the next attach.

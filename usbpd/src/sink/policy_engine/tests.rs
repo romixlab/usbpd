@@ -878,3 +878,44 @@ mod vdm {
         assert_eq!(count, 3);
     }
 }
+
+/// An observer given to the sink sees its traffic and the detach, stays across `re_attach`, and comes back from
+/// `deconstruct`.
+#[tokio::test]
+async fn test_observer_through_detach_and_re_attach() {
+    use usbpd_traits::{DriverRxError, Sop};
+
+    use crate::RunResult;
+    use crate::dummy::{Observed, RecordingObserver};
+
+    let mut observer = RecordingObserver::default();
+    let mut policy_engine: Sink<DummyDriver<MAX_DATA_MESSAGE_SIZE>, DummyTimer, _, _> =
+        Sink::new_observed(DummyDriver::new(), DummySinkDevice {}, &mut observer);
+    policy_engine
+        .protocol_layer
+        .driver()
+        .inject_received_data(&DUMMY_CAPABILITIES);
+    policy_engine.run_step().await.unwrap(); // `Discovery` -> `WaitForCapabilities`
+    policy_engine.run_step().await.unwrap(); // `WaitForCapabilities` -> `EvaluateCapabilities`
+    let good_crc = policy_engine.protocol_layer.driver().probe_transmitted_data().to_vec();
+
+    policy_engine.re_attach(DummyDriver::new());
+    policy_engine
+        .protocol_layer
+        .driver()
+        .inject_receive_error(DriverRxError::Detached);
+    // The run goes on in `EvaluateCapabilities`: the Request goes out on the new driver, then the detach comes.
+    assert!(matches!(policy_engine.run().await, Ok(RunResult::Detached)));
+    let (mut driver, _dpm, _observer) = policy_engine.deconstruct();
+    let request = driver.probe_transmitted_data().to_vec();
+
+    assert_eq!(
+        observer.log,
+        [
+            Observed::Received(Sop::Sop, DUMMY_CAPABILITIES.to_vec()),
+            Observed::Transmitted(Sop::Sop, good_crc, Ok(())),
+            Observed::Transmitted(Sop::Sop, request, Ok(())),
+            Observed::Detached,
+        ]
+    );
+}

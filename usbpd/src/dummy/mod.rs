@@ -9,9 +9,10 @@ use std::vec::Vec;
 pub use epr::{
     DUMMY_EPR_SOURCE_CAPS_CHUNK_0, DUMMY_EPR_SOURCE_CAPS_CHUNK_1, DUMMY_SPR_CAPS_EPR_CAPABLE, DummySinkEprDevice,
 };
-use usbpd_traits::{Driver, DriverRxError, RxFrame, Sop};
+use usbpd_traits::{Driver, DriverRxError, DriverTxError, RxFrame, Sop};
 
 use crate::SwapType;
+use crate::observe::{Observation, Observer};
 use crate::protocol_layer::message::data::request::{self, PowerSource};
 use crate::protocol_layer::message::data::source_capabilities::{
     Augmented, FixedSupply, PowerDataObject, SourceCapabilities, SprProgrammablePowerSupply,
@@ -322,5 +323,39 @@ mod tests {
 
         assert_eq!(buf[0], 123);
         assert_eq!(buf[1], 255);
+    }
+}
+
+/// An [`Observation`] with its frame copied, for checking after the run.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Observed {
+    Received(Sop, Vec<u8>),
+    ReceiveDiscarded,
+    Transmitted(Sop, Vec<u8>, Result<(), DriverTxError>),
+    NotAcknowledged(Sop, bool),
+    HardResetReceived,
+    HardResetSent,
+    CableResetReceived,
+    Detached,
+}
+
+/// An observer that records every observation.
+#[derive(Debug, Default)]
+pub struct RecordingObserver {
+    pub log: Vec<Observed>,
+}
+
+impl Observer for RecordingObserver {
+    fn observe(&mut self, observation: Observation<'_>) {
+        self.log.push(match observation {
+            Observation::Received { sop, frame } => Observed::Received(sop, frame.to_vec()),
+            Observation::ReceiveDiscarded => Observed::ReceiveDiscarded,
+            Observation::Transmitted { sop, frame, result } => Observed::Transmitted(sop, frame.to_vec(), result),
+            Observation::NotAcknowledged { sop, retry } => Observed::NotAcknowledged(sop, retry),
+            Observation::HardResetReceived => Observed::HardResetReceived,
+            Observation::HardResetSent => Observed::HardResetSent,
+            Observation::CableResetReceived => Observed::CableResetReceived,
+            Observation::Detached => Observed::Detached,
+        });
     }
 }

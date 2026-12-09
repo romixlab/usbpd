@@ -20,6 +20,7 @@
 //! - dual-role port (DRP) support,
 //! - SOP-aware messaging (SOP, SOP', SOP'') with message IDs per SOP, and
 //! - vendor defined messages (VDM) forwarded to the device policy manager (see [`vdm`]).
+//! - an observer of every frame, retry and reset, for a protocol log (see [`observe`]).
 //!
 
 #![cfg_attr(not(test), no_std)]
@@ -33,6 +34,7 @@ pub(crate) mod fmt;
 
 pub(crate) mod counters;
 pub mod dual_role;
+pub mod observe;
 pub mod protocol_layer;
 pub mod sink;
 pub mod source;

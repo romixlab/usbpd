@@ -9,6 +9,7 @@ use usbpd_traits::Driver;
 
 use super::super::device_policy_manager::SinkDpm;
 use super::{Error, Mode, Sink, State};
+use crate::observe::Observer;
 use crate::protocol_layer::message::data::Data;
 use crate::protocol_layer::message::data::epr_mode::{self, Action};
 use crate::protocol_layer::message::data::request::PowerSource;
@@ -41,8 +42,8 @@ pub(crate) enum EprState {
 }
 
 /// Execute an EPR state of the sink policy engine.
-pub(super) async fn execute_epr_state<DRIVER: Driver, TIMER: Timer, DPM: SinkDpm>(
-    sink: &mut Sink<DRIVER, TIMER, DPM>,
+pub(super) async fn execute_epr_state<DRIVER: Driver, TIMER: Timer, DPM: SinkDpm, OBS: Observer>(
+    sink: &mut Sink<DRIVER, TIMER, DPM, OBS>,
     state: EprState,
 ) -> Result<State, Error> {
     let new_state = match state {
@@ -238,16 +239,16 @@ pub(super) fn received_is_epr(message: &crate::protocol_layer::message::Message)
 /// Transmit sink capabilities in the appropriate mode.
 ///
 /// `Mode::Epr` only exists when the `epr` feature is enabled, so only the EPR branch lives here.
-pub(super) async fn transmit_sink_capabilities<DRIVER: Driver, TIMER: Timer>(
-    protocol_layer: &mut SinkProtocolLayer<DRIVER, TIMER>,
+pub(super) async fn transmit_sink_capabilities<DRIVER: Driver, TIMER: Timer, OBS: Observer>(
+    protocol_layer: &mut SinkProtocolLayer<DRIVER, TIMER, OBS>,
     capabilities: SinkCapabilities,
 ) -> Result<(), ProtocolError> {
     protocol_layer.transmit_epr_sink_capabilities(capabilities).await
 }
 
 /// Send the EPR_Get_Source_Cap request message.
-pub(super) async fn transmit_get_source_cap<DRIVER: Driver, TIMER: Timer>(
-    protocol_layer: &mut SinkProtocolLayer<DRIVER, TIMER>,
+pub(super) async fn transmit_get_source_cap<DRIVER: Driver, TIMER: Timer, OBS: Observer>(
+    protocol_layer: &mut SinkProtocolLayer<DRIVER, TIMER, OBS>,
 ) -> Result<(), ProtocolError> {
     protocol_layer.0.transmit_epr_source_cap_request().await
 }

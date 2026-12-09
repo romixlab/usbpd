@@ -15,9 +15,10 @@ use super::message::header::{DataMessageType, ExtendedMessageType, Header};
 use super::message::{Message, Payload, extended};
 use super::{ProtocolError, ProtocolLayer, SinkProtocolLayer, SourceProtocolLayer, TxError};
 use crate::PowerRole;
+use crate::observe::Observer;
 use crate::timers::Timer;
 
-impl<DRIVER: Driver, TIMER: Timer> ProtocolLayer<DRIVER, TIMER> {
+impl<DRIVER: Driver, TIMER: Timer, OBS: Observer> ProtocolLayer<DRIVER, TIMER, OBS> {
     /// Request EPR source capabilities (EPR_Get_SourceCap extended control message).
     pub async fn transmit_epr_source_cap_request(&mut self) -> Result<(), ProtocolError> {
         self.transmit_extended_control_message(ExtendedControlMessageType::EprGetSourceCap)
@@ -87,7 +88,7 @@ impl<DRIVER: Driver, TIMER: Timer> ProtocolLayer<DRIVER, TIMER> {
     }
 }
 
-impl<DRIVER: Driver, TIMER: Timer> SinkProtocolLayer<DRIVER, TIMER> {
+impl<DRIVER: Driver, TIMER: Timer, OBS: Observer> SinkProtocolLayer<DRIVER, TIMER, OBS> {
     /// Transmit EPR sink capabilities in response to EPR_Get_Sink_Cap.
     ///
     /// Per PD 3.2 Sec. 8.3.3.3.10, sinks respond to EPR_Get_Sink_Cap
@@ -100,7 +101,7 @@ impl<DRIVER: Driver, TIMER: Timer> SinkProtocolLayer<DRIVER, TIMER> {
     }
 }
 
-impl<DRIVER: Driver, TIMER: Timer> SourceProtocolLayer<DRIVER, TIMER> {
+impl<DRIVER: Driver, TIMER: Timer, OBS: Observer> SourceProtocolLayer<DRIVER, TIMER, OBS> {
     /// Wait for the sink to request a capability with an EPR_Request Message
     pub async fn wait_for_epr_request(&mut self) -> Result<Message, ProtocolError> {
         // Only sources await a sink power request

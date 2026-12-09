@@ -6,6 +6,7 @@ use usbpd_traits::Driver;
 
 use super::device_policy_manager::{Event, Info, SinkDpm};
 use crate::counters::Counter;
+use crate::observe::Observer;
 #[cfg(feature = "epr")]
 pub(crate) mod epr;
 #[cfg(feature = "epr")]
@@ -155,9 +156,9 @@ enum VcsState {
 /// Implementation of the sink policy engine.
 /// Per PD 3.2 Sec. 8.3.3.3.
 #[derive(Debug)]
-pub struct Sink<DRIVER: Driver, TIMER: Timer, DPM: SinkDpm> {
+pub struct Sink<DRIVER: Driver, TIMER: Timer, DPM: SinkDpm, OBS: Observer = ()> {
     device_policy_manager: DPM,
-    protocol_layer: SinkProtocolLayer<DRIVER, TIMER>,
+    protocol_layer: SinkProtocolLayer<DRIVER, TIMER, OBS>,
     contract: Contract,
     hard_reset_counter: Counter,
     source_capabilities: Option<SourceCapabilities>,
@@ -193,17 +194,28 @@ impl From<ProtocolError> for Error {
 }
 
 impl<DRIVER: Driver, TIMER: Timer, DPM: SinkDpm> Sink<DRIVER, TIMER, DPM> {
-    /// Create a fresh protocol layer with initial state.
-    fn new_protocol_layer(driver: DRIVER) -> SinkProtocolLayer<DRIVER, TIMER> {
-        let header = Header::new_template(DataRole::Ufp, PowerRole::Sink, SpecificationRevision::R3_X);
-        SinkProtocolLayer::new(driver, header)
+    /// Create a new sink policy engine with a given `driver`, without an observer.
+    pub fn new(driver: DRIVER, device_policy_manager: DPM) -> Self {
+        Self::new_observed(driver, device_policy_manager, ())
     }
 
-    /// Create a new sink policy engine with a given `driver`.
-    pub fn new(driver: DRIVER, device_policy_manager: DPM) -> Self {
+    /// Create a new dual role sink policy engine with a given `driver`, without an observer.
+    pub fn new_dual_role(driver: DRIVER, device_policy_manager: DPM) -> Self {
+        Self::new_dual_role_observed(driver, device_policy_manager, ())
+    }
+}
+
+impl<DRIVER: Driver, TIMER: Timer, DPM: SinkDpm, OBS: Observer> Sink<DRIVER, TIMER, DPM, OBS> {
+    /// The header template of a sink before any negotiation.
+    fn initial_header() -> Header {
+        Header::new_template(DataRole::Ufp, PowerRole::Sink, SpecificationRevision::R3_X)
+    }
+
+    /// Create a new sink policy engine with a given `driver` and an observer of its protocol layer.
+    pub fn new_observed(driver: DRIVER, device_policy_manager: DPM, observer: OBS) -> Self {
         Self {
             device_policy_manager,
-            protocol_layer: Self::new_protocol_layer(driver),
+            protocol_layer: SinkProtocolLayer::new(driver, Self::initial_header(), observer),
             state: State::Discovery,
             contract: Default::default(),
             hard_reset_counter: Counter::new(crate::counters::CounterType::HardReset),
@@ -216,31 +228,23 @@ impl<DRIVER: Driver, TIMER: Timer, DPM: SinkDpm> Sink<DRIVER, TIMER, DPM> {
         }
     }
 
-    /// Create a new dual role sink policy engine with a given `driver`.
-    pub fn new_dual_role(driver: DRIVER, device_policy_manager: DPM) -> Self {
+    /// Create a new dual role sink policy engine with a given `driver` and an observer of its protocol layer.
+    pub fn new_dual_role_observed(driver: DRIVER, device_policy_manager: DPM, observer: OBS) -> Self {
         Self {
-            device_policy_manager,
-            protocol_layer: Self::new_protocol_layer(driver),
-            state: State::Discovery,
-            contract: Default::default(),
-            hard_reset_counter: Counter::new(crate::counters::CounterType::HardReset),
-            source_capabilities: None,
-            mode: Mode::Spr,
-            get_source_cap_pending: false,
             dual_role: true,
-            vconn_source: false,
-            _timer: PhantomData,
+            ..Self::new_observed(driver, device_policy_manager, observer)
         }
     }
 
-    /// Set a new driver when re-attached.
+    /// Set a new driver when re-attached. The observer stays.
     pub fn re_attach(&mut self, driver: DRIVER) {
-        self.protocol_layer = Self::new_protocol_layer(driver);
+        self.protocol_layer.re_attach(driver, Self::initial_header());
     }
 
-    /// Consume the policy engine and return the inner PHY driver and DPM
-    pub fn deconstruct(self) -> (DRIVER, DPM) {
-        (self.protocol_layer.deconstruct(), self.device_policy_manager)
+    /// Consume the policy engine and return the inner PHY driver, the DPM and the observer.
+    pub fn deconstruct(self) -> (DRIVER, DPM, OBS) {
+        let (driver, observer) = self.protocol_layer.0.deconstruct();
+        (driver, self.device_policy_manager, observer)
     }
 
     /// Return to the start state after a detach, so that [`Self::run`] can be called again on the next attach.
@@ -419,7 +423,7 @@ impl<DRIVER: Driver, TIMER: Timer, DPM: SinkDpm> Sink<DRIVER, TIMER, DPM> {
     /// Per PD 3.2 Sec. 6.4.1.2.2, after a Soft Reset while in EPR Mode, the source sends
     /// EPR_Source_Capabilities. Therefore this function must handle both message types.
     async fn wait_for_source_capabilities(
-        protocol_layer: &mut SinkProtocolLayer<DRIVER, TIMER>,
+        protocol_layer: &mut SinkProtocolLayer<DRIVER, TIMER, OBS>,
     ) -> Result<SourceCapabilities, Error> {
         let message = protocol_layer.wait_for_source_capabilities().await?;
         trace!("Source capabilities: {:?}", message);

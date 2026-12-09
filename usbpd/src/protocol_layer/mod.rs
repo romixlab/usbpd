@@ -27,6 +27,7 @@ use usbpd_traits::{Driver, DriverRxError, DriverTxError, Sop};
 
 use crate::PowerRole;
 use crate::counters::{Counter, CounterType, Error as CounterError};
+use crate::observe::{Observation, Observer};
 use crate::protocol_layer::message::data::source_capabilities::SourceCapabilities;
 #[cfg(any(feature = "epr", test))]
 use crate::protocol_layer::message::extended::Extended;
@@ -199,19 +200,20 @@ impl<const N: usize> PendingRx<N> {
 /// Implements message-level state including message IDs, retries,
 /// `GoodCRC` handling (also via parked extended messages) and hard resets.
 #[derive(Debug)]
-pub(crate) struct ProtocolLayer<DRIVER: Driver, TIMER: Timer> {
+pub(crate) struct ProtocolLayer<DRIVER: Driver, TIMER: Timer, OBS: Observer = ()> {
     driver: DRIVER,
     counters: Counters,
     default_header: Header,
     extended_rx_buffer: Vec<u8, MAX_MESSAGE_SIZE>,
     extended_rx_expected: Option<(ExtendedMessageType, u16, u8)>,
     pending_rx: PendingRx<PENDING_RX_CAPACITY>,
+    observer: OBS,
     _timer: PhantomData<TIMER>,
 }
 
-impl<DRIVER: Driver, TIMER: Timer> ProtocolLayer<DRIVER, TIMER> {
-    /// Create a new protocol layer from a driver and default header.
-    pub fn new(driver: DRIVER, default_header: Header) -> Self {
+impl<DRIVER: Driver, TIMER: Timer, OBS: Observer> ProtocolLayer<DRIVER, TIMER, OBS> {
+    /// Create a new protocol layer from a driver, a default header and an observer.
+    pub fn new(driver: DRIVER, default_header: Header, observer: OBS) -> Self {
         Self {
             driver,
             counters: Default::default(),
@@ -219,12 +221,31 @@ impl<DRIVER: Driver, TIMER: Timer> ProtocolLayer<DRIVER, TIMER> {
             extended_rx_buffer: Vec::new(),
             extended_rx_expected: None,
             pending_rx: PendingRx::default(),
+            observer,
             _timer: PhantomData,
         }
     }
 
-    pub fn deconstruct(self) -> DRIVER {
-        self.driver
+    /// Take the driver and the observer back.
+    pub fn deconstruct(self) -> (DRIVER, OBS) {
+        (self.driver, self.observer)
+    }
+
+    /// Continue with a new driver, in the initial state with `default_header`. The observer stays.
+    pub fn re_attach(&mut self, driver: DRIVER, default_header: Header) {
+        self.driver = driver;
+        self.default_header = default_header;
+        self.reset();
+    }
+
+    /// Observe a driver transmission, and the Hard Reset or detach it ended with.
+    fn observe_transmission(&mut self, sop: Sop, frame: &[u8], result: Result<(), DriverTxError>) {
+        self.observer.observe(Observation::Transmitted { sop, frame, result });
+        match result {
+            Err(DriverTxError::HardReset) => self.observer.observe(Observation::HardResetReceived),
+            Err(DriverTxError::Detached) => self.observer.observe(Observation::Detached),
+            Ok(()) | Err(DriverTxError::Discarded) => {}
+        }
     }
 
     /// Reset the protocol layer, for all SOPs.
@@ -301,15 +322,32 @@ impl<DRIVER: Driver, TIMER: Timer> ProtocolLayer<DRIVER, TIMER> {
     /// Returns `Ok(None)` for frames to skip: discarded ones, and a Cable Reset (which resets the cable SOPs).
     async fn driver_receive(&mut self, buffer: &mut [u8]) -> Result<Option<usbpd_traits::RxFrame>, RxError> {
         match self.driver.receive(buffer).await {
-            Ok(frame) => Ok(Some(frame)),
-            Err(DriverRxError::Discarded) => Ok(None),
+            Ok(frame) => {
+                let observed = buffer.get(..frame.len).unwrap_or(buffer);
+                self.observer.observe(Observation::Received {
+                    sop: frame.sop,
+                    frame: observed,
+                });
+                Ok(Some(frame))
+            }
+            Err(DriverRxError::Discarded) => {
+                self.observer.observe(Observation::ReceiveDiscarded);
+                Ok(None)
+            }
             Err(DriverRxError::CableReset) => {
                 trace!("Cable Reset received");
+                self.observer.observe(Observation::CableResetReceived);
                 self.reset_cable();
                 Ok(None)
             }
-            Err(DriverRxError::HardReset) => Err(RxError::HardReset),
-            Err(DriverRxError::Detached) => Err(RxError::Detached),
+            Err(DriverRxError::HardReset) => {
+                self.observer.observe(Observation::HardResetReceived);
+                Err(RxError::HardReset)
+            }
+            Err(DriverRxError::Detached) => {
+                self.observer.observe(Observation::Detached);
+                Err(RxError::Detached)
+            }
         }
     }
 
@@ -438,7 +476,9 @@ impl<DRIVER: Driver, TIMER: Timer> ProtocolLayer<DRIVER, TIMER> {
 
     async fn transmit_inner(&mut self, sop: Sop, buffer: &[u8]) -> Result<(), TxError> {
         loop {
-            match self.driver.transmit(sop, buffer).await {
+            let result = self.driver.transmit(sop, buffer).await;
+            self.observe_transmission(sop, buffer, result);
+            match result {
                 Ok(_) => return Ok(()),
                 Err(DriverTxError::HardReset) => return Err(TxError::HardReset),
                 Err(DriverTxError::Detached) => return Err(TxError::Detached),
@@ -633,7 +673,9 @@ impl<DRIVER: Driver, TIMER: Timer> ProtocolLayer<DRIVER, TIMER> {
             // Call driver.transmit() directly (not transmit_inner()) because
             // Discarded here means all hardware retries exhausted — no point
             // retrying in software.
-            match self.driver.transmit(sop, frame).await {
+            let result = self.driver.transmit(sop, frame).await;
+            self.observe_transmission(sop, frame, result);
+            match result {
                 Ok(()) => {
                     self.counters.retry.reset();
                     _ = self.counters.of_mut(sop).tx_message.increment();
@@ -645,6 +687,8 @@ impl<DRIVER: Driver, TIMER: Timer> ProtocolLayer<DRIVER, TIMER> {
                 Err(DriverTxError::Discarded) => {
                     // Per PD 3.2 Sec. 6.12.2.2.1.9 (`PRL_Tx_Transmission_Error`): increment the `MessageIDCounter` and
                     // inform the Policy Engine of the transmission error, so the partner's stored ID is not reused.
+                    self.observer
+                        .observe(Observation::NotAcknowledged { sop, retry: false });
                     _ = self.counters.of_mut(sop).tx_message.increment();
                     Err(ProtocolError::TransmitRetriesExceeded(self.counters.retry.max_value()))
                 }
@@ -664,8 +708,11 @@ impl<DRIVER: Driver, TIMER: Timer> ProtocolLayer<DRIVER, TIMER> {
                             match self.counters.retry.increment() {
                                 Ok(_) => {
                                     // Retry transmission, until the retry counter is exceeded.
+                                    self.observer.observe(Observation::NotAcknowledged { sop, retry: true });
                                 }
                                 Err(CounterError::Exceeded) => {
+                                    self.observer
+                                        .observe(Observation::NotAcknowledged { sop, retry: false });
                                     // Per PD 3.2 Sec. 6.12.2.2.1.9 (PRL_Tx_Transmission_Error): increment the `MessageIDCounter`
                                     // and inform the Policy Engine of the transmission error, so the partner's stored ID is not reused.
                                     let _ = self.counters.of_mut(sop).tx_message.increment();
@@ -1031,8 +1078,18 @@ impl<DRIVER: Driver, TIMER: Timer> ProtocolLayer<DRIVER, TIMER> {
 
         loop {
             match self.driver.transmit_hard_reset().await {
-                Ok(_) | Err(DriverTxError::HardReset) => break,
-                Err(DriverTxError::Detached) => return Err(TxError::Detached.into()),
+                Ok(()) => {
+                    self.observer.observe(Observation::HardResetSent);
+                    break;
+                }
+                Err(DriverTxError::HardReset) => {
+                    self.observer.observe(Observation::HardResetReceived);
+                    break;
+                }
+                Err(DriverTxError::Detached) => {
+                    self.observer.observe(Observation::Detached);
+                    return Err(TxError::Detached.into());
+                }
                 Err(DriverTxError::Discarded) => (),
             }
         }
@@ -1191,29 +1248,27 @@ impl<DRIVER: Driver, TIMER: Timer> ProtocolLayer<DRIVER, TIMER> {
 #[repr(transparent)]
 #[derive(Debug)]
 /// The USB PD Protocol Layer for a `Sink`
-pub(crate) struct SinkProtocolLayer<DRIVER: Driver, TIMER: Timer>(pub(crate) ProtocolLayer<DRIVER, TIMER>);
+pub(crate) struct SinkProtocolLayer<DRIVER: Driver, TIMER: Timer, OBS: Observer = ()>(
+    pub(crate) ProtocolLayer<DRIVER, TIMER, OBS>,
+);
 
-impl<DRIVER: Driver, TIMER: Timer> core::ops::Deref for SinkProtocolLayer<DRIVER, TIMER> {
-    type Target = ProtocolLayer<DRIVER, TIMER>;
+impl<DRIVER: Driver, TIMER: Timer, OBS: Observer> core::ops::Deref for SinkProtocolLayer<DRIVER, TIMER, OBS> {
+    type Target = ProtocolLayer<DRIVER, TIMER, OBS>;
     fn deref(&self) -> &Self::Target {
         &self.0
     }
 }
 
-impl<DRIVER: Driver, TIMER: Timer> core::ops::DerefMut for SinkProtocolLayer<DRIVER, TIMER> {
+impl<DRIVER: Driver, TIMER: Timer, OBS: Observer> core::ops::DerefMut for SinkProtocolLayer<DRIVER, TIMER, OBS> {
     fn deref_mut(&mut self) -> &mut Self::Target {
         &mut self.0
     }
 }
 
-impl<DRIVER: Driver, TIMER: Timer> SinkProtocolLayer<DRIVER, TIMER> {
-    /// Create a new protocol layer from a driver and default header.
-    pub fn new(driver: DRIVER, default_header: Header) -> Self {
-        Self(ProtocolLayer::new(driver, default_header))
-    }
-
-    pub fn deconstruct(self) -> DRIVER {
-        self.0.deconstruct()
+impl<DRIVER: Driver, TIMER: Timer, OBS: Observer> SinkProtocolLayer<DRIVER, TIMER, OBS> {
+    /// Create a new protocol layer from a driver, a default header and an observer.
+    pub fn new(driver: DRIVER, default_header: Header, observer: OBS) -> Self {
+        Self(ProtocolLayer::new(driver, default_header, observer))
     }
 
     /// Wait for the source to provide its capabilities.
@@ -1249,29 +1304,27 @@ impl<DRIVER: Driver, TIMER: Timer> SinkProtocolLayer<DRIVER, TIMER> {
 #[repr(transparent)]
 #[derive(Debug)]
 /// The USB PD Protocol Layer for a `Source`
-pub(crate) struct SourceProtocolLayer<DRIVER: Driver, TIMER: Timer>(pub(crate) ProtocolLayer<DRIVER, TIMER>);
+pub(crate) struct SourceProtocolLayer<DRIVER: Driver, TIMER: Timer, OBS: Observer = ()>(
+    pub(crate) ProtocolLayer<DRIVER, TIMER, OBS>,
+);
 
-impl<DRIVER: Driver, TIMER: Timer> core::ops::Deref for SourceProtocolLayer<DRIVER, TIMER> {
-    type Target = ProtocolLayer<DRIVER, TIMER>;
+impl<DRIVER: Driver, TIMER: Timer, OBS: Observer> core::ops::Deref for SourceProtocolLayer<DRIVER, TIMER, OBS> {
+    type Target = ProtocolLayer<DRIVER, TIMER, OBS>;
     fn deref(&self) -> &Self::Target {
         &self.0
     }
 }
 
-impl<DRIVER: Driver, TIMER: Timer> core::ops::DerefMut for SourceProtocolLayer<DRIVER, TIMER> {
+impl<DRIVER: Driver, TIMER: Timer, OBS: Observer> core::ops::DerefMut for SourceProtocolLayer<DRIVER, TIMER, OBS> {
     fn deref_mut(&mut self) -> &mut Self::Target {
         &mut self.0
     }
 }
 
-impl<DRIVER: Driver, TIMER: Timer> SourceProtocolLayer<DRIVER, TIMER> {
-    /// Create a new protocol layer from a driver and default header.
-    pub fn new(driver: DRIVER, default_header: Header) -> Self {
-        Self(ProtocolLayer::new(driver, default_header))
-    }
-
-    pub fn deconstruct(self) -> DRIVER {
-        self.0.deconstruct()
+impl<DRIVER: Driver, TIMER: Timer, OBS: Observer> SourceProtocolLayer<DRIVER, TIMER, OBS> {
+    /// Create a new protocol layer from a driver, a default header and an observer.
+    pub fn new(driver: DRIVER, default_header: Header, observer: OBS) -> Self {
+        Self(ProtocolLayer::new(driver, default_header, observer))
     }
 
     /// Wait for the sink to request a capability with a Request Message.
@@ -1292,12 +1345,15 @@ mod tests {
 
     use core::iter::zip;
 
+    use usbpd_traits::Sop;
+
     use super::ProtocolLayer;
     use super::message::data::Data;
     use super::message::data::source_capabilities::SourceCapabilities;
     use super::message::header::Header;
     use crate::dummy::{
-        DUMMY_CAPABILITIES, DummyDriver, DummyTimer, MAX_DATA_MESSAGE_SIZE, get_dummy_source_capabilities,
+        DUMMY_CAPABILITIES, DummyDriver, DummyTimer, MAX_DATA_MESSAGE_SIZE, Observed, RecordingObserver,
+        get_dummy_source_capabilities,
     };
     use crate::protocol_layer::message::Payload;
 
@@ -1311,6 +1367,7 @@ mod tests {
                 crate::PowerRole::Sink,
                 super::message::header::SpecificationRevision::R3_X,
             ),
+            (),
         )
     }
 
@@ -1475,6 +1532,117 @@ mod tests {
         ));
     }
 
+    fn get_observed_protocol_layer() -> ProtocolLayer<DummyDriver<MAX_DATA_MESSAGE_SIZE>, DummyTimer, RecordingObserver>
+    {
+        ProtocolLayer::new(
+            DummyDriver::new(),
+            Header::new_template(
+                crate::DataRole::Ufp,
+                crate::PowerRole::Sink,
+                super::message::header::SpecificationRevision::R3_X,
+            ),
+            RecordingObserver::default(),
+        )
+    }
+
+    /// A received message and its GoodCRC are observed in order, with their frames.
+    #[tokio::test]
+    async fn test_observer_sees_received_message_and_good_crc() {
+        let mut protocol_layer = get_observed_protocol_layer();
+        protocol_layer.driver.inject_received_data(&source_caps_bytes(4));
+
+        protocol_layer.receive_message().await.unwrap();
+
+        let good_crc = protocol_layer.driver.probe_transmitted_data();
+        assert_eq!(
+            protocol_layer.observer.log,
+            [
+                Observed::Received(Sop::Sop, source_caps_bytes(4).to_vec()),
+                Observed::Transmitted(Sop::Sop, good_crc.to_vec(), Ok(())),
+            ]
+        );
+    }
+
+    /// Each unacknowledged transmission is observed, then the failure after nRetryCount retries (PD 3.2 Sec. 6.7.2).
+    #[tokio::test]
+    async fn test_observer_sees_retries_and_failure() {
+        let mut protocol_layer = get_observed_protocol_layer();
+
+        let result = protocol_layer.transmit(transmit_get_source_cap_message()).await;
+        assert!(matches!(result, Err(super::ProtocolError::TransmitRetriesExceeded(2))));
+
+        let frame = protocol_layer.driver.probe_transmitted_data().to_vec();
+        let sent = Observed::Transmitted(Sop::Sop, frame, Ok(()));
+        assert_eq!(
+            protocol_layer.observer.log,
+            [
+                sent.clone(),
+                Observed::NotAcknowledged(Sop::Sop, true),
+                sent.clone(),
+                Observed::NotAcknowledged(Sop::Sop, true),
+                sent,
+                Observed::NotAcknowledged(Sop::Sop, false),
+            ]
+        );
+    }
+
+    /// Driver receive errors and a sent Hard Reset are observed.
+    #[tokio::test]
+    async fn test_observer_sees_resets_and_detach() {
+        use usbpd_traits::DriverRxError;
+
+        let mut protocol_layer = get_observed_protocol_layer();
+        protocol_layer.driver.inject_receive_error(DriverRxError::Discarded);
+        protocol_layer.driver.inject_receive_error(DriverRxError::CableReset);
+        protocol_layer.driver.inject_receive_error(DriverRxError::HardReset);
+        protocol_layer.driver.inject_receive_error(DriverRxError::Detached);
+
+        assert!(matches!(
+            protocol_layer.receive_message().await,
+            Err(super::ProtocolError::RxError(super::RxError::HardReset))
+        ));
+        assert!(matches!(
+            protocol_layer.receive_message().await,
+            Err(super::ProtocolError::RxError(super::RxError::Detached))
+        ));
+        protocol_layer.hard_reset().await.unwrap();
+
+        assert_eq!(
+            protocol_layer.observer.log,
+            [
+                Observed::ReceiveDiscarded,
+                Observed::CableResetReceived,
+                Observed::HardResetReceived,
+                Observed::Detached,
+                Observed::HardResetSent,
+            ]
+        );
+    }
+
+    /// `Observation::header` parses the header of a frame observation only.
+    #[test]
+    fn test_observation_header() {
+        use crate::observe::Observation;
+
+        let frame = source_caps_bytes(4);
+        let received = Observation::Received {
+            sop: Sop::Sop,
+            frame: &frame,
+        };
+        let header = received.header().unwrap();
+        assert_eq!(header.message_id(), 4);
+        assert_eq!(
+            header.message_type(),
+            super::message::header::MessageType::Data(super::message::header::DataMessageType::SourceCapabilities)
+        );
+        let short = Observation::Received {
+            sop: Sop::Sop,
+            frame: &frame[..1],
+        };
+        assert!(short.header().is_none());
+        assert!(Observation::Detached.header().is_none());
+    }
+
     #[tokio::test]
     async fn test_mismatched_goodcrc_retries() {
         let mut protocol_layer = get_protocol_layer(DummyDriver::new());
@@ -1622,6 +1790,7 @@ mod tests {
                 crate::PowerRole::Source,
                 super::message::header::SpecificationRevision::R3_X,
             ),
+            (),
         );
 
         // A SOP GoodCRC does not acknowledge a SOP' transmission; the SOP' one does.
@@ -1779,6 +1948,7 @@ mod tests {
                 crate::PowerRole::Source,
                 super::message::header::SpecificationRevision::R3_X,
             ),
+            (),
         )
     }
 

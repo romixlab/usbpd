@@ -9,10 +9,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- `crate::observe`: an `Observer` passed to `new_observed` sees every frame, missing GoodCRC, retry, reset and detach (`usbpd OBS-1 observation-hooks`).
 - `Timer::timeout_ms` overrides the duration of single protocol timers; `TimerType::default_ms` gives the specified value (`usbpd OBS-1 observation-hooks`).
 
 ### Changed
 
+- `Sink`, `Source`, `DualRolePort` take an observer type parameter (default `()`); `deconstruct` also returns the observer.
 - Docs name the Portwright repo `portwright` (was `typec_dongle`, renamed).
 
 ## [100.0.0] - 2026-11-03

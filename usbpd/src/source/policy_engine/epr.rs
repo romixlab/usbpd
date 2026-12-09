@@ -8,6 +8,7 @@ use usbpd_traits::Driver;
 
 use super::super::device_policy_manager::SourceDpm;
 use super::{Contract, Error, Mode, Source, State};
+use crate::observe::Observer;
 use crate::protocol_layer::message::Payload;
 use crate::protocol_layer::message::data::epr_mode;
 use crate::protocol_layer::message::data::source_capabilities::SourceCapabilities;
@@ -42,8 +43,8 @@ pub(crate) enum EprState {
 }
 
 /// Execute an EPR state of the source policy engine.
-pub(super) async fn execute_epr_state<DRIVER: Driver, TIMER: Timer, DPM: SourceDpm>(
-    source: &mut Source<DRIVER, TIMER, DPM>,
+pub(super) async fn execute_epr_state<DRIVER: Driver, TIMER: Timer, DPM: SourceDpm, OBS: Observer>(
+    source: &mut Source<DRIVER, TIMER, DPM, OBS>,
     state: EprState,
 ) -> Result<State, Error> {
     match state {
@@ -147,8 +148,8 @@ pub(super) async fn execute_epr_state<DRIVER: Driver, TIMER: Timer, DPM: SourceD
 }
 
 /// Get the partner's EPR source capabilities (EPR_Get_SourceCap).
-pub(super) async fn get_epr_source_capabilities<DRIVER: Driver, TIMER: Timer>(
-    source_protocol_layer: &mut SourceProtocolLayer<DRIVER, TIMER>,
+pub(super) async fn get_epr_source_capabilities<DRIVER: Driver, TIMER: Timer, OBS: Observer>(
+    source_protocol_layer: &mut SourceProtocolLayer<DRIVER, TIMER, OBS>,
 ) -> Result<SourceCapabilities, Error> {
     source_protocol_layer
         .0
