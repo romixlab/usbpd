@@ -11,8 +11,6 @@ rust-version = "1.88"
 repository = "https://github.com/elagil/usbpd"
 license = "MIT"
 
-exclude = ["/.gitignore", "/.github/"]
-
 [workspace.dependencies]
 usbpd-traits = { version = "100.0.0", path = "./usbpd-traits" }
 proc-bitfield = "0.5.3"

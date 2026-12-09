@@ -15,6 +15,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Changed
 
 - `Sink`, `Source`, `DualRolePort` take an observer type parameter (default `()`); `deconstruct` also returns the observer.
+- The workspace manifest drops the unused `exclude` key, which cargo warned about.
 - Docs name the Portwright repo `portwright` (was `typec_dongle`, renamed).
 
 ## [100.0.0] - 2026-11-03
