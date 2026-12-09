@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [101.0.0] - 2026-12-09
+
 ### Added
 
 - `crate::observe`: an `Observer` passed to `new_observed` sees every frame, missing GoodCRC, retry, reset and detach (`usbpd OBS-1 observation-hooks`).
