@@ -4,7 +4,7 @@ This is our fork of [elagil/usbpd](https://github.com/elagil/usbpd) (`origin` = 
 
 ## FEATURES.md is the source of truth
 
-[FEATURES.md](FEATURES.md) lists what works, what is broken and what is planned, by stable area IDs (`PRL-2`, `VDM-1`). Update the item in the same commit as the code. New items take an id from `tpm work claim AREA --repo usbpd`.
+[FEATURES.md](FEATURES.md) lists what works, what is broken and what is planned, by stable area IDs (`PRL-2`, `VDM-1`). Update the item in the same commit as the code. New items take an id from `perch id AREA`.
 
 ## CHANGELOG.md records every change
 
@@ -40,10 +40,10 @@ Host tests run against `DummyDriver` and `DummyTimer`: inject received frames (w
 
 ## Versions
 
-- Both crates share one version, `[workspace.package] version`, on a forked line that starts at **100.0.0**. Major 100 cannot collide with elagil's crates.io releases (usbpd 3.x, usbpd-traits 2.x), and `tpm land` bumps semver from it (a breaking change gives 101.0.0, and so on).
+- Both crates share one version, `[workspace.package] version`, on a forked line that starts at **100.0.0**. Major 100 cannot collide with elagil's crates.io releases (usbpd 3.x, usbpd-traits 2.x), and `perch release` bumps semver from it (a breaking change gives 101.0.0, and so on).
 - Dependents use the fork through `[patch.crates-io]`, with a requirement on the fork line (`usbpd = "100"`, `usbpd-traits = "100"`). A patch is only used when its version matches the requirement, so a dependent still asking for `"3"` or `"2"` silently gets crates.io instead.
 - The `## [3.1.0]` and older sections in CHANGELOG.md are upstream's releases, kept as history.
 
 ## Commits
 
-Conventional commits (`feat:`, `fix:`, `chore:`), `!` for breaking changes. No version bumps on session branches; `tpm land` releases.
+Conventional commits (`feat:`, `fix:`, `chore:`), `!` for breaking changes. No version bumps on session branches; `perch release` releases.
