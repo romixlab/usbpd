@@ -42,6 +42,9 @@ pub mod timers;
 pub mod vdm;
 
 #[cfg(test)]
+mod damaged_frames_test;
+
+#[cfg(test)]
 #[allow(missing_docs)] // FIXME: Docs for the dummy?
 pub mod dummy;
 

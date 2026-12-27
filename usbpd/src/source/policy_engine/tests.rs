@@ -47,7 +47,7 @@ fn request_capability_message(message_id: u8, highest_power: bool) -> Message {
         get_sink_header_template(),
         Counter::new_from_value(CounterType::MessageId, message_id),
         DataMessageType::Request,
-        source_capabilities.0.len() as u8,
+        1, // 1 data object (the RDO)
     );
 
     let data = match highest_power {
@@ -87,6 +87,48 @@ async fn run_test_step<DPM: SourceDpm>(
             policy_engine.state, _new_state
         );
     }
+}
+
+/// A frame that is too short for its headers arrives while the source waits for the GoodCRC to its capabilities.
+#[tokio::test]
+async fn test_damaged_frame_after_source_capabilities() {
+    let mut policy_engine = Source::new(DummyDriver::new(), DummySourceDevice, false);
+    policy_engine
+        .protocol_layer
+        .driver()
+        .inject_received_data(&[0x57, 0x86]);
+
+    // The negotiation goes on as without it. The GoodCRC is the next frame.
+    skip_to_ready(&mut policy_engine).await;
+}
+
+/// Damaged frames in `Ready` get no answer and do not end the contract.
+#[tokio::test]
+async fn test_damaged_frames_keep_contract() {
+    use crate::Contract;
+
+    let mut policy_engine = Source::new(DummyDriver::new(), DummySourceDevice, false);
+    skip_to_ready(&mut policy_engine).await;
+
+    for damaged in [
+        &[0x57, 0x86][..],
+        // `Extended_Control` without data and with one byte, chunked and not.
+        &[0x90, 0x90, 0x00, 0x00],
+        &[0x90, 0x90, 0x01, 0x00, 0x01],
+        &[0x90, 0x90, 0x00, 0x80],
+        &[0x90, 0x90, 0x01, 0x80, 0x01],
+    ] {
+        policy_engine.protocol_layer.driver().inject_received_data(damaged);
+    }
+    // The engine is still in `Ready` for the next good message.
+    simulate_sink_request(&mut policy_engine, 2, false);
+    policy_engine.run_step().await.unwrap();
+
+    assert!(matches!(policy_engine.state, State::NegotiateCapability(_)));
+    assert!(matches!(policy_engine.contract, Contract::Explicit(_)));
+    let good_crc = Message::from_bytes(&policy_engine.protocol_layer.driver().probe_transmitted_data()).unwrap();
+    assert_eq!(good_crc.header.message_id(), 2);
+    assert!(!policy_engine.protocol_layer.driver().has_transmitted_data());
 }
 
 #[tokio::test]
@@ -215,7 +257,7 @@ async fn test_negotiation() {
             get_sink_header_template(),
             Counter::new_from_value(CounterType::MessageId, 2),
             DataMessageType::Request,
-            7,
+            1,
         );
         let message = Message::new_with_data(header, data);
         let mut buf = [0u8; MAX_DATA_MESSAGE_SIZE];

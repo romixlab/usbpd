@@ -5,6 +5,8 @@
 use byteorder::{ByteOrder, LittleEndian};
 use proc_bitfield::bitfield;
 
+use crate::protocol_layer::message::ParseError;
+
 /// Types of extended control message.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[cfg_attr(feature = "defmt", derive(defmt::Format))]
@@ -80,10 +82,19 @@ impl ExtendedControl {
         self
     }
 
-    /// Parse an extended control message from bytes.
-    pub fn from_bytes(buf: &[u8]) -> Self {
-        assert!(buf.len() >= 2);
-        Self(LittleEndian::read_u16(buf))
+    /// Parse an extended control message from the first two bytes of `buf`.
+    ///
+    /// # Errors
+    ///
+    /// [`ParseError::InvalidLength`] for fewer than two bytes.
+    pub fn from_bytes(buf: &[u8]) -> Result<Self, ParseError> {
+        match buf.first_chunk() {
+            Some(bytes) => Ok(Self(u16::from_le_bytes(*bytes))),
+            None => Err(ParseError::InvalidLength {
+                expected: 2,
+                found: buf.len(),
+            }),
+        }
     }
 }
 

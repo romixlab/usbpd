@@ -8,7 +8,6 @@ pub mod header;
 #[cfg(feature = "epr")]
 mod epr_messages_test;
 
-use byteorder::{ByteOrder, LittleEndian};
 use header::{Header, MessageType};
 pub use usbpd_traits::Sop;
 
@@ -143,32 +142,10 @@ impl Message {
     /// # Arguments
     /// * `message_type` - The extended message type
     /// * `payload` - The complete assembled payload data
+    ///
+    /// Data of a wrong size for its message type gives [`extended::Extended::Unknown`].
     pub fn parse_extended_payload(message_type: header::ExtendedMessageType, payload: &[u8]) -> extended::Extended {
-        match message_type {
-            header::ExtendedMessageType::ExtendedControl => {
-                if payload.len() >= 2 {
-                    extended::Extended::ExtendedControl(extended::extended_control::ExtendedControl(
-                        LittleEndian::read_u16(payload),
-                    ))
-                } else {
-                    extended::Extended::Unknown
-                }
-            }
-            #[cfg(feature = "epr")]
-            header::ExtendedMessageType::EprSourceCapabilities => extended::Extended::EprSourceCapabilities(
-                payload
-                    .as_chunks::<4>()
-                    .0
-                    .iter()
-                    .map(|buf| {
-                        crate::protocol_layer::message::data::source_capabilities::parse_raw_pdo(
-                            LittleEndian::read_u32(buf),
-                        )
-                    })
-                    .collect(),
-            ),
-            _ => extended::Extended::Unknown,
-        }
+        extended::Extended::parse(message_type, payload).unwrap_or(extended::Extended::Unknown)
     }
 
     /// Parse an extended message chunk, returning the header info and chunk data.
@@ -186,7 +163,7 @@ impl Message {
         }
 
         let header = Header::from_bytes(&data[..2])?;
-        let ext_header = ExtendedHeader::from_bytes(&data[2..]);
+        let ext_header = ExtendedHeader::from_bytes(&data[2..])?;
 
         // Chunk payload starts after headers (2 + 2 = 4 bytes)
         let chunk_payload = &data[4..];
@@ -195,15 +172,23 @@ impl Message {
     }
 
     /// Parse a message from a slice of bytes.
+    ///
+    /// # Errors
+    ///
+    /// [`ParseError::InvalidLength`] for a frame with fewer bytes than its headers announce.
     pub fn from_bytes(data: &[u8]) -> Result<Self, ParseError> {
-        let header = Header::from_bytes(&data[..2])?;
-        let message = Self::new(header);
-        let payload = &data[2..];
+        let Some((header, payload)) = data.split_at_checked(2) else {
+            return Err(ParseError::InvalidLength {
+                expected: 2,
+                found: data.len(),
+            });
+        };
+        let message = Self::new(Header::from_bytes(header)?);
 
         match message.header.message_type() {
             MessageType::Control(_) => Ok(message),
             MessageType::Extended(message_type) => {
-                let ext_header = ExtendedHeader::from_bytes(payload);
+                let ext_header = ExtendedHeader::from_bytes(payload)?;
                 let data_size = ext_header.data_size() as usize;
 
                 // Check if this is a true multi-chunk message that needs assembly
@@ -238,31 +223,24 @@ impl Message {
 
                 let payload_bytes = &payload[2..2 + data_size];
                 Ok(Self {
-                    payload: Some(Payload::Extended(match message_type {
-                        header::ExtendedMessageType::ExtendedControl => extended::Extended::ExtendedControl(
-                            extended::extended_control::ExtendedControl(LittleEndian::read_u16(payload_bytes)),
-                        ),
-                        #[cfg(feature = "epr")]
-                        header::ExtendedMessageType::EprSourceCapabilities => {
-                            extended::Extended::EprSourceCapabilities(
-                                payload_bytes
-                                    .as_chunks::<4>()
-                                    .0
-                                    .iter()
-                                    .map(|buf| {
-                                        crate::protocol_layer::message::data::source_capabilities::parse_raw_pdo(
-                                            LittleEndian::read_u32(buf),
-                                        )
-                                    })
-                                    .collect(),
-                            )
-                        }
-                        _ => extended::Extended::Unknown,
-                    })),
+                    payload: Some(Payload::Extended(extended::Extended::parse(
+                        message_type,
+                        payload_bytes,
+                    )?)),
                     ..message
                 })
             }
-            MessageType::Data(message_type) => data::Data::parse_message(message, message_type, payload, &()),
+            MessageType::Data(message_type) => {
+                // Per PD 3.2 Sec. 6.2.1.1.2, the header gives the number of 32-bit data objects that follow.
+                let expected = message.header.num_objects() * size_of::<u32>();
+                if payload.len() < expected {
+                    return Err(ParseError::InvalidLength {
+                        expected,
+                        found: payload.len(),
+                    });
+                }
+                data::Data::parse_message(message, message_type, payload, &())
+            }
         }
     }
 }

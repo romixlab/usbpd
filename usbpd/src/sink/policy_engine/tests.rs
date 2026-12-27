@@ -606,37 +606,125 @@ async fn test_pr_swap_to_source_startup_exits() {
     );
 }
 
-/// A malformed `EPR_Mode`-typed frame (payload length != 4 bytes) parses as `Data::Unknown` and must Soft Reset.
+/// An `EPR_Mode` frame without a usable data object must Soft Reset.
 #[tokio::test]
 async fn test_epr_mode_entry_unknown_payload_soft_resets() {
-    let driver = DummyDriver::new();
-    let device = DummySinkDevice {};
-    let mut policy_engine =
-        Sink::<DummyDriver<MAX_DATA_MESSAGE_SIZE>, DummyTimer, DummySinkDevice>::new(driver, device);
+    // Without its data object the frame is damaged and dropped, and the wait times out.
+    // With a reserved action it parses as `Data::Unknown`.
+    for data_object in [&[][..], &[0, 0, 0, 0], &[0, 0, 0, 6]] {
+        let driver = DummyDriver::new();
+        let device = DummySinkDevice {};
+        let mut policy_engine =
+            Sink::<DummyDriver<MAX_DATA_MESSAGE_SIZE>, DummyTimer, DummySinkDevice>::new(driver, device);
 
-    policy_engine.state = State::EprMode(EprState::Entry(crate::units::Power::new::<watt>(140)));
+        policy_engine.state = State::EprMode(EprState::Entry(crate::units::Power::new::<watt>(140)));
 
-    // Malformed `EPR_Mode` frame from the source: valid header, payload shorter than one `EPR_Mode Data Object` (4 bytes),
-    // so it parses as `Data::Unknown`.
-    let source_header = get_source_header_template();
+        // The GoodCRC for `EPR_Mode (Enter)`, then the response.
+        simulate_source_control_message(&mut policy_engine, ControlMessageType::GoodCRC, 0);
+        policy_engine
+            .protocol_layer
+            .driver()
+            .inject_received_data(&source_data_frame(DataMessageType::EprMode, 0, 1, data_object));
+
+        // `EprModeEntry` sends `EPR_Mode (Enter)`, reads the malformed response and must not panic.
+        policy_engine.run_step().await.unwrap();
+
+        assert!(
+            matches!(policy_engine.state, State::SendSoftReset),
+            "malformed EPR_Mode payload must transition to SendSoftReset, got {:?}",
+            policy_engine.state
+        );
+        // Sent once: the response was read, not the retries exceeded.
+        policy_engine.protocol_layer.driver().probe_transmitted_data();
+        if !data_object.is_empty() {
+            policy_engine.protocol_layer.driver().probe_transmitted_data(); // GoodCRC for the response
+        }
+        assert!(!policy_engine.protocol_layer.driver().has_transmitted_data());
+    }
+}
+
+/// A data message from the source with any payload.
+fn source_data_frame(
+    message_type: DataMessageType,
+    message_id: u8,
+    num_objects: u8,
+    payload: &[u8],
+) -> heapless::Vec<u8, MAX_DATA_MESSAGE_SIZE> {
     let header = Header::new_data(
-        source_header,
-        Counter::new_from_value(CounterType::MessageId, 0),
-        DataMessageType::EprMode,
-        1,
+        get_source_header_template(),
+        Counter::new_from_value(CounterType::MessageId, message_id),
+        message_type,
+        num_objects,
     );
-    let mut buf = [0u8; MAX_DATA_MESSAGE_SIZE];
-    let len = Message::new(header).to_bytes(&mut buf);
-    policy_engine.protocol_layer.driver().inject_received_data(&buf[..len]);
+    let mut frame = heapless::Vec::from_slice(&header.0.to_le_bytes()).unwrap();
+    frame.extend_from_slice(payload).unwrap();
+    frame
+}
 
-    // `EprModeEntry` sends `EPR_Mode (Enter)`, reads the malformed response and must not panic.
-    policy_engine.run_step().await.unwrap();
+/// A bad message in an EPR contract is answered with `Not_Supported`. Only `EPR_Mode (Exit)` ends the contract.
+#[tokio::test]
+async fn test_bad_message_keeps_epr_contract() {
+    use crate::Contract;
+    use crate::dummy::{get_dummy_source_capabilities, get_source_capability_request};
+    use crate::protocol_layer::message::data::source_capabilities::SourceCapabilities;
+    use crate::sink::policy_engine::Mode;
 
-    assert!(
-        matches!(policy_engine.state, State::SendSoftReset),
-        "malformed EPR_Mode payload must transition to SendSoftReset, got {:?}",
-        policy_engine.state
-    );
+    // `EPR_Source_Capabilities` whose first PDO is an AVS APDO (not 5 V), and without any PDO.
+    let mut avs_first = heapless::Vec::<u8, MAX_DATA_MESSAGE_SIZE>::new();
+    avs_first
+        .extend_from_slice(&[0xB1, 0x90, 0x04, 0x80, 0, 0, 0, 0xC0])
+        .unwrap();
+    let mut no_pdo = heapless::Vec::<u8, MAX_DATA_MESSAGE_SIZE>::new();
+    no_pdo.extend_from_slice(&[0xB1, 0x90, 0x00, 0x80, 0, 0]).unwrap();
+
+    for frame in [
+        source_data_frame(DataMessageType::EprMode, 0, 1, &[0, 0, 0, 0]),
+        source_data_frame(DataMessageType::EprMode, 0, 1, &[0, 0, 0, 3]),
+        avs_first,
+        no_pdo,
+    ] {
+        let mut policy_engine: Sink<DummyDriver<MAX_DATA_MESSAGE_SIZE>, DummyTimer, _> =
+            Sink::new(DummyDriver::new(), DummySinkDevice {});
+        policy_engine.source_capabilities = Some(SourceCapabilities(
+            heapless::Vec::from_slice(&get_dummy_source_capabilities()).unwrap(),
+        ));
+        policy_engine.contract = Contract::Explicit(get_source_capability_request());
+        policy_engine.mode = Mode::Epr;
+        policy_engine.state = State::Ready(false);
+
+        policy_engine.protocol_layer.driver().inject_received_data(&frame);
+        policy_engine.run_step().await.unwrap();
+        assert!(
+            matches!(policy_engine.state, State::SendNotSupported),
+            "{:?} after {frame:02x?}",
+            policy_engine.state
+        );
+
+        policy_engine.protocol_layer.driver().probe_transmitted_data(); // GoodCRC
+        simulate_source_control_message(&mut policy_engine, ControlMessageType::GoodCRC, 0);
+        policy_engine.run_step().await.unwrap();
+        assert!(matches!(policy_engine.state, State::Ready(_)));
+        assert!(matches!(policy_engine.contract, Contract::Explicit(_)));
+        assert!(policy_engine.mode == Mode::Epr);
+    }
+}
+
+/// Capabilities without the 5 V PDO are no offer: the sink waits for proper ones.
+#[tokio::test]
+async fn test_capabilities_without_5v_are_not_evaluated() {
+    let mut policy_engine: Sink<DummyDriver<MAX_DATA_MESSAGE_SIZE>, DummyTimer, _> =
+        Sink::new(DummyDriver::new(), DummySinkDevice {});
+    policy_engine.run_step().await.unwrap(); // `Discovery` -> `WaitForCapabilities`
+
+    let pps_first = source_data_frame(DataMessageType::SourceCapabilities, 0, 1, &DUMMY_CAPABILITIES[18..22]);
+    let mut proper = DUMMY_CAPABILITIES;
+    proper[1] |= 1 << 1; // MessageID 1
+    for frame in [&pps_first[..], &proper] {
+        assert!(matches!(policy_engine.state, State::WaitForCapabilities));
+        policy_engine.protocol_layer.driver().inject_received_data(frame);
+        policy_engine.run_step().await.unwrap();
+    }
+    assert!(matches!(policy_engine.state, State::EvaluateCapabilities(_)));
 }
 
 #[tokio::test]

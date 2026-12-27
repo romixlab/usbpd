@@ -73,7 +73,7 @@ pub(super) async fn execute_epr_state<DRIVER: Driver, TIMER: Timer, DPM: SinkDpm
                 )
                 .await?;
 
-            // A partner-supplied frame may parse as `Data::Unknown` (e.g. wrong payload length).
+            // A partner-supplied frame may parse as `Data::Unknown` (a reserved action).
             // Per PD 3.2 Sec. 8.3.3.26.2.1 any invalid `EPR_Mode` message leads to Soft Reset.
             let Some(Payload::Data(Data::EprMode(epr_mode))) = message.payload else {
                 return Ok(State::SendSoftReset);
@@ -111,7 +111,7 @@ pub(super) async fn execute_epr_state<DRIVER: Driver, TIMER: Timer, DPM: SinkDpm
                 .receive_message_type(&[MessageType::Data(DataMessageType::EprMode)], TimerType::SinkEPREnter)
                 .await?;
 
-            // A partner-supplied frame may parse as `Data::Unknown` (e.g. wrong payload length).
+            // A partner-supplied frame may parse as `Data::Unknown` (a reserved action).
             // Per PD 3.2 Sec. 8.3.3.26.2.2 any invalid EPR_Mode message leads to Soft Reset.
             let Some(Payload::Data(Data::EprMode(epr_mode))) = message.payload else {
                 return Ok(State::SendSoftReset);
@@ -145,10 +145,10 @@ pub(super) async fn execute_epr_state<DRIVER: Driver, TIMER: Timer, DPM: SinkDpm
 
             match message.payload {
                 Some(Payload::Data(Data::SourceCapabilities(capabilities))) => {
-                    State::EvaluateCapabilities(capabilities)
+                    State::evaluate_or(capabilities, State::EprMode(EprState::WaitForCapabilities))
                 }
                 Some(Payload::Extended(extended::Extended::EprSourceCapabilities(pdos))) => {
-                    State::EvaluateCapabilities(SourceCapabilities(pdos))
+                    State::evaluate_or(SourceCapabilities(pdos), State::EprMode(EprState::WaitForCapabilities))
                 }
                 _ => {
                     error!("Expected source capabilities after EPR mode entry");

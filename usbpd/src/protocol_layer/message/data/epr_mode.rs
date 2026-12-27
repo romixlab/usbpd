@@ -31,7 +31,19 @@ impl From<Action> for u8 {
     }
 }
 
+impl Action {
+    /// Whether `value` encodes an action. All others are `Reserved`, per PD 3.2 Tab. 6.50.
+    pub(crate) fn is_defined(value: u8) -> bool {
+        matches!(value, 0x01..=0x05)
+    }
+}
+
 impl From<u8> for Action {
+    /// Convert an action code.
+    ///
+    /// # Panics
+    ///
+    /// On a `Reserved` value. A received data object with one parses as `Data::Unknown` and never gets here.
     fn from(value: u8) -> Self {
         match value {
             0x01 => Action::Enter,
@@ -100,15 +112,15 @@ impl From<DataEnterFailed> for u8 {
 }
 
 impl From<u8> for DataEnterFailed {
+    /// Convert a cause code. `Reserved` values (per PD 3.2 Tab. 6.50) give [`Self::UnknownCause`].
     fn from(value: u8) -> Self {
         match value {
-            0x00 => DataEnterFailed::UnknownCause,
             0x01 => DataEnterFailed::CableNotEprCapable,
             0x02 => DataEnterFailed::SourceFailedToBecomeVconnSource,
             0x03 => DataEnterFailed::EprCapableBitNotSetInRdo,
             0x04 => DataEnterFailed::SourceUnableToEnterEprMode,
             0x05 => DataEnterFailed::EprCapableBitNotSetInPdo,
-            _ => panic!("Cannot convert {} to DataEnterFailed", value), // Illegal values shall panic.
+            _ => DataEnterFailed::UnknownCause,
         }
     }
 }

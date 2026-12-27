@@ -53,6 +53,10 @@ impl PdoRaw for SinkPowerDataObject {
 }
 
 /// Parse a payload of 4-byte little-endian PDOs into a heapless `Vec`.
+///
+/// # Panics
+///
+/// If the payload holds more than `N` PDOs. `Extended::check_data_size` limits received data below that.
 pub(crate) fn parse_pdos<const N: usize>(payload: &[u8]) -> Vec<PowerDataObject, N> {
     payload
         .as_chunks::<4>()

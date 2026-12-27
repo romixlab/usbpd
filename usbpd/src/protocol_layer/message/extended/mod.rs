@@ -11,8 +11,10 @@ use byteorder::{ByteOrder, LittleEndian};
 use heapless::Vec;
 use proc_bitfield::bitfield;
 
+use crate::protocol_layer::message::ParseError;
 #[cfg(feature = "epr")]
 use crate::protocol_layer::message::data;
+use crate::protocol_layer::message::header::ExtendedMessageType;
 
 /// Extended message payload types, per PD 3.2 Sec. 6.5.
 #[derive(Debug, Clone)]
@@ -36,7 +38,47 @@ pub enum Extended {
     Unknown,
 }
 
+/// Bytes of data in an `Extended_Control` message, per PD 3.2 Sec. 6.5.14.
+const EXTENDED_CONTROL_DATA_SIZE: usize = 2;
+
+/// Most bytes of data in an EPR Capabilities Message: the 5 V PDO and up to 10 more, per PD 3.2 Sec. 6.5.15.
+#[cfg(feature = "epr")]
+const EPR_CAPABILITIES_DATA_SIZE_MAX: usize = 11 * size_of::<u32>();
+
 impl Extended {
+    /// Check the data size that a received extended header gives for a message of `message_type`.
+    pub(crate) fn check_data_size(message_type: ExtendedMessageType, data_size: usize) -> Result<(), ParseError> {
+        let expected = match message_type {
+            ExtendedMessageType::ExtendedControl if data_size < EXTENDED_CONTROL_DATA_SIZE => {
+                EXTENDED_CONTROL_DATA_SIZE
+            }
+            #[cfg(feature = "epr")]
+            ExtendedMessageType::EprSourceCapabilities if data_size > EPR_CAPABILITIES_DATA_SIZE_MAX => {
+                EPR_CAPABILITIES_DATA_SIZE_MAX
+            }
+            _ => return Ok(()),
+        };
+
+        Err(ParseError::InvalidLength {
+            expected,
+            found: data_size,
+        })
+    }
+
+    /// Parse the complete data of a received extended message.
+    pub(crate) fn parse(message_type: ExtendedMessageType, data: &[u8]) -> Result<Self, ParseError> {
+        Self::check_data_size(message_type, data.len())?;
+
+        Ok(match message_type {
+            ExtendedMessageType::ExtendedControl => {
+                Self::ExtendedControl(extended_control::ExtendedControl::from_bytes(data)?)
+            }
+            #[cfg(feature = "epr")]
+            ExtendedMessageType::EprSourceCapabilities => Self::EprSourceCapabilities(epr::parse_pdos(data)),
+            _ => Self::Unknown,
+        })
+    }
+
     /// Size of the extended payload in bytes.
     pub fn data_size(&self) -> u16 {
         match self {
@@ -95,9 +137,18 @@ impl ExtendedHeader {
         2
     }
 
-    /// Parse an extended header from bytes.
-    pub fn from_bytes(buf: &[u8]) -> Self {
-        assert!(buf.len() >= 2);
-        Self(LittleEndian::read_u16(buf))
+    /// Parse an extended header from the first two bytes of `buf`.
+    ///
+    /// # Errors
+    ///
+    /// [`ParseError::InvalidLength`] for fewer than two bytes.
+    pub fn from_bytes(buf: &[u8]) -> Result<Self, ParseError> {
+        match buf.first_chunk() {
+            Some(bytes) => Ok(Self(u16::from_le_bytes(*bytes))),
+            None => Err(ParseError::InvalidLength {
+                expected: 2,
+                found: buf.len(),
+            }),
+        }
     }
 }

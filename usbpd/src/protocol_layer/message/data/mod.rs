@@ -130,7 +130,12 @@ impl Data {
                 if len != PDO_SIZE {
                     Data::Unknown
                 } else {
-                    Data::EprMode(epr_mode::EprModeDataObject(LittleEndian::read_u32(payload)))
+                    let raw = LittleEndian::read_u32(payload);
+                    if epr_mode::Action::is_defined((raw >> 24) as u8) {
+                        Data::EprMode(epr_mode::EprModeDataObject(raw))
+                    } else {
+                        Data::Unknown
+                    }
                 }
             }
             DataMessageType::VendorDefined => {

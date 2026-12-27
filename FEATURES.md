@@ -33,6 +33,7 @@ This repository is our fork of [elagil/usbpd](https://github.com/elagil/usbpd), 
 - 📋 **PRL-5 PD 2.0 mode**: N_RETRY 3 and PD 2.0 behaviour toward a revision 2.0 partner.
 - 📋 **PRL-6 Collision avoidance**: SinkTxOk/SinkTxNG (Rp switching on the source, waiting on the sink), PD 3.2 Sec. 5.7. Portwright tracks it as portwright FW-54.
 - 📋 **PRL-7 Cable plug role**: send SOP' and SOP'' messages as a cable plug (Cable Plug bit set), and send a Cable Reset. Needed for e-marker emulation (portwright API-27).
+- ✅ **PRL-8 Damaged frames**: a frame that is shorter than its headers announce, or has a wrong data size for its type, is an `InvalidLength` parse error. The protocol layer drops it without a GoodCRC, like a CRC error (PD 3.2 Sec. 5.6.3), and a wait goes on until its message or its timer (Sec. 6.12.2.2.1.5). Both engines run against 10,000 random partners with fixed seeds (`usbpd/src/damaged_frames_test.rs`).
 
 ## Vendor defined messages (`VDM`)
 

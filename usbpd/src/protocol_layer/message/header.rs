@@ -103,11 +103,16 @@ impl Header {
         )
     }
 
-    /// Parse a header from its binary representation.
+    /// Parse a header from its binary representation, exactly two bytes.
     pub fn from_bytes(buf: &[u8]) -> Result<Self, ParseError> {
-        assert!(buf.len() == 2);
+        let Ok(bytes) = <[u8; 2]>::try_from(buf) else {
+            return Err(ParseError::InvalidLength {
+                expected: 2,
+                found: buf.len(),
+            });
+        };
 
-        let header = Header(LittleEndian::read_u16(buf));
+        let header = Header(u16::from_le_bytes(bytes));
         // Validate spec_revision
         header.spec_revision()?;
         Ok(header)

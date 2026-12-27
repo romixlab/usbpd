@@ -7,6 +7,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- Breaking: `ExtendedHeader::from_bytes` and `ExtendedControl::from_bytes` return `Result<Self, ParseError>`; callers handle `InvalidLength` (`usbpd PRL-8 damaged-frames`).
+- `Message::from_bytes` returns `InvalidLength` for a data message with fewer data objects than its header announces (`usbpd PRL-8 damaged-frames`).
+
+### Fixed
+
+- Frames too short for their headers, and `Extended_Control` with under 2 data bytes, no longer panic (`usbpd PRL-8 damaged-frames`).
+- `EPR_Source_Capabilities` with over 11 PDOs, and reserved `EPR_Mode` actions or failure causes, no longer panic (`usbpd PRL-8 damaged-frames`).
+- A damaged frame gets no GoodCRC and no longer ends a wait for GoodCRC or a Chunk Request (`usbpd PRL-8 damaged-frames`).
+- The sink ignores capabilities without the 5 V PDO first, on which the default `request` panicked (`usbpd PRL-8 damaged-frames`).
+- In EPR mode, only `EPR_Mode` (Exit) makes the sink leave; other actions get `Not_Supported` (`usbpd PRL-8 damaged-frames`).
+
 ## [101.0.0] - 2026-12-09
 
 ### Added

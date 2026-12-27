@@ -12,6 +12,8 @@ pub(crate) mod epr;
 #[cfg(feature = "epr")]
 use self::epr::EprState;
 use crate::protocol_layer::message::Payload;
+#[cfg(feature = "epr")]
+use crate::protocol_layer::message::data::epr_mode::Action;
 use crate::protocol_layer::message::data::request::PowerSource;
 use crate::protocol_layer::message::data::source_capabilities::SourceCapabilities;
 use crate::protocol_layer::message::data::{Data, request};
@@ -87,6 +89,20 @@ enum State {
     /// Custom state to signal exit out of sink to source from a power swap
     PrSwapToSourceStartup,
     ErrorRecovery,
+}
+
+impl State {
+    /// Evaluate received capabilities, or go to `otherwise` if they are no offer.
+    ///
+    /// Per PD 3.2 Sec. 6.4.1.4, the vSafe5V Fixed Supply PDO is always the first. Capabilities without it (or without
+    /// any PDO) leave the device policy manager nothing to request.
+    fn evaluate_or(capabilities: SourceCapabilities, otherwise: Self) -> Self {
+        if capabilities.vsafe_5v().is_some() {
+            Self::EvaluateCapabilities(capabilities)
+        } else {
+            otherwise
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -454,7 +470,8 @@ impl<DRIVER: Driver, TIMER: Timer, DPM: SinkDpm, OBS: Observer> Sink<DRIVER, TIM
                 State::WaitForCapabilities
             }
             State::WaitForCapabilities => {
-                State::EvaluateCapabilities(Self::wait_for_source_capabilities(&mut self.protocol_layer).await?)
+                let capabilities = Self::wait_for_source_capabilities(&mut self.protocol_layer).await?;
+                State::evaluate_or(capabilities, State::WaitForCapabilities)
             }
             State::EvaluateCapabilities(capabilities) => {
                 // Sink now knows that it is attached.
@@ -599,7 +616,7 @@ impl<DRIVER: Driver, TIMER: Timer, DPM: SinkDpm, OBS: Observer> Sink<DRIVER, TIM
                                     // Send `Not_Supported` per PD 3.2 Tab. 6.72 and resume.
                                     match message.payload {
                                         Some(Payload::Data(Data::SourceCapabilities(capabilities))) => {
-                                            State::EvaluateCapabilities(capabilities)
+                                            State::evaluate_or(capabilities, State::SendNotSupported)
                                         }
                                         _ => State::SendNotSupported,
                                     }
@@ -618,7 +635,7 @@ impl<DRIVER: Driver, TIMER: Timer, DPM: SinkDpm, OBS: Observer> Sink<DRIVER, TIM
                                     if self.mode == Mode::Epr && caps.has_epr_pdo_in_spr_positions() {
                                         State::HardReset
                                     } else {
-                                        State::EvaluateCapabilities(caps)
+                                        State::evaluate_or(caps, State::SendNotSupported)
                                     }
                                 } else {
                                     // Malformed `EPR_Source_Capabilities` payload.
@@ -626,10 +643,14 @@ impl<DRIVER: Driver, TIMER: Timer, DPM: SinkDpm, OBS: Observer> Sink<DRIVER, TIM
                                 }
                             }
                             #[cfg(feature = "epr")]
-                            MessageType::Data(DataMessageType::EprMode) => {
+                            MessageType::Data(DataMessageType::EprMode) => match message.payload {
                                 // Handle source exit notification.
-                                State::EprMode(EprState::ExitReceived)
-                            }
+                                Some(Payload::Data(Data::EprMode(mode))) if mode.action() == Action::Exit => {
+                                    State::EprMode(EprState::ExitReceived)
+                                }
+                                // Not a reason to leave EPR mode and lose the contract.
+                                _ => State::SendNotSupported,
+                            },
                             MessageType::Control(ControlMessageType::PrSwap) => match self.dual_role {
                                 true => State::DrpSwap(SwapState::Power(PowerRoleSwap::Evaluate)),
                                 false => State::SendNotSupported,
@@ -925,7 +946,7 @@ impl<DRIVER: Driver, TIMER: Timer, DPM: SinkDpm, OBS: Observer> Sink<DRIVER, TIM
                 self.device_policy_manager.inform(&capabilities, Info::None).await;
 
                 if mode_matches {
-                    State::EvaluateCapabilities(capabilities)
+                    State::evaluate_or(capabilities, State::Ready(false))
                 } else {
                     State::Ready(false)
                 }
