@@ -10,6 +10,8 @@ cargo +nightly fmt --check
 cargo clippy --workspace
 # Also compiles everything a separate `cargo build` would.
 cargo test --workspace
+# Users without EPR (sources and sinks up to 100 W) get another set of code paths.
+cargo test -p usbpd --no-default-features
 
 # Test building some feature combinations.
 pushd usbpd

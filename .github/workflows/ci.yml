@@ -1,7 +1,7 @@
 on:
   pull_request:
   push:
-    branches: [main]
+    branches: [main, next]
     tags: [usbpd/*, usbpd-traits/*]
   workflow_dispatch:
 
@@ -110,13 +110,15 @@ jobs:
           if-no-files-found: error
 
   # One rig job at a time: queue, don't cancel. Same-repo runs are ungated.
+  # The rig hangs on the runner of elagil/usbpd; a fork has none, and its job would wait for a day.
   hardware_test:
     name: Hardware test
     if: >-
+      github.repository == 'elagil/usbpd' && (
       github.event_name == 'push' ||
       github.event_name == 'workflow_dispatch' ||
       (github.event_name == 'pull_request' &&
-       github.event.pull_request.head.repo.full_name == github.repository)
+       github.event.pull_request.head.repo.full_name == github.repository))
     needs: [firmware]
     runs-on: self-hosted
     timeout-minutes: 15
@@ -145,6 +147,7 @@ jobs:
   hardware_test_fork:
     name: Hardware test (fork)
     if: >-
+      github.repository == 'elagil/usbpd' &&
       github.event_name == 'pull_request' &&
       github.event.pull_request.head.repo.full_name != github.repository
     needs: [firmware]
