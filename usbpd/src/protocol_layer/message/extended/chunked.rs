@@ -200,7 +200,9 @@ impl ChunkedMessageAssembler {
             if self.in_progress {
                 return Err(ParseError::ParserReuse);
             }
-            // Initialize assembler for new message
+            // Initialize assembler for new message, without the data of a complete one before
+            self.buffer.clear();
+            self.received_bytes = 0;
             self.expected_size = data_size;
             self.message_type = Some(header.message_type_raw().into());
             self.header_template = Some(header);
@@ -538,5 +540,23 @@ mod tests {
             count += 1;
         }
         assert_eq!(count, 1);
+    }
+
+    /// Chunk 0 after a complete message starts a new message, without data of the one before.
+    #[test]
+    fn test_assembler_starts_over_after_complete_message() {
+        let mut assembler = ChunkedMessageAssembler::new();
+        for data in [[1u8; 30], [2u8; 30]] {
+            let chunk = |number| ExtendedHeader::new(30).with_chunked(true).with_chunk_number(number);
+
+            let result = assembler.process_chunk(Header(0x9191), chunk(0), &data[..26]).unwrap();
+            assert!(matches!(result, ChunkResult::NeedMoreChunks(1)), "{result:?}");
+            assert_eq!(assembler.received_bytes(), 26);
+
+            match assembler.process_chunk(Header(0x9191), chunk(1), &data[26..]).unwrap() {
+                ChunkResult::Complete(assembled) => assert_eq!(assembled[..], data),
+                other => panic!("{other:?}"),
+            }
+        }
     }
 }

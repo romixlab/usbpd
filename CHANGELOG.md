@@ -19,6 +19,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A damaged frame gets no GoodCRC and no longer ends a wait for GoodCRC or a Chunk Request (`usbpd PRL-8 damaged-frames`).
 - The sink ignores capabilities without the 5 V PDO first, on which the default `request` panicked (`usbpd PRL-8 damaged-frames`).
 - In EPR mode, only `EPR_Mode` (Exit) makes the sink leave; other actions get `Not_Supported` (`usbpd PRL-8 damaged-frames`).
+- `ChunkedMessageAssembler` used again after a complete message no longer returns the data of the first message.
 
 ## [101.0.0] - 2026-12-09
 
