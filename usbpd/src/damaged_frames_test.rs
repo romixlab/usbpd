@@ -17,7 +17,7 @@ use crate::protocol_layer::ProtocolLayer;
 use crate::protocol_layer::message::extended::extended_control::ExtendedControl;
 use crate::protocol_layer::message::extended::{Extended, ExtendedHeader};
 use crate::protocol_layer::message::header::{
-    ControlMessageType, DataMessageType, ExtendedMessageType, Header, MessageType, SpecificationRevision,
+    ControlMessageType, DataMessageType, Header, MessageType, SpecificationRevision,
 };
 use crate::protocol_layer::message::{Message, ParseError, Payload};
 use crate::sink::policy_engine::Sink;
@@ -131,7 +131,10 @@ fn test_epr_capabilities_limit() {
         let frame = extended_frame(EPR_SOURCE_CAPABILITIES, 0, false, data.len() as u16, &data);
         assert_eq!(Message::from_bytes(&frame).is_ok(), accepted, "{pdos} PDOs");
 
-        let payload = Message::parse_extended_payload(ExtendedMessageType::EprSourceCapabilities, &data);
+        let payload = Message::parse_extended_payload(
+            crate::protocol_layer::message::header::ExtendedMessageType::EprSourceCapabilities,
+            &data,
+        );
         assert_eq!(
             matches!(payload, Extended::EprSourceCapabilities(_)),
             accepted,

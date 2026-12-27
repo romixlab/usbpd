@@ -20,7 +20,7 @@ use embassy_futures::select::{Either, select};
 use heapless::{Deque, Vec};
 use message::Message;
 use message::data::{Data, request};
-#[cfg(any(feature = "epr", test))]
+#[cfg(feature = "epr")]
 use message::extended::extended_control::ExtendedControlMessageType;
 use message::header::{ControlMessageType, DataMessageType, ExtendedMessageType, Header, MessageType};
 use usbpd_traits::{Driver, DriverRxError, DriverTxError, Sop};
@@ -29,7 +29,7 @@ use crate::PowerRole;
 use crate::counters::{Counter, CounterType, Error as CounterError};
 use crate::observe::{Observation, Observer};
 use crate::protocol_layer::message::data::source_capabilities::SourceCapabilities;
-#[cfg(any(feature = "epr", test))]
+#[cfg(feature = "epr")]
 use crate::protocol_layer::message::extended::Extended;
 use crate::protocol_layer::message::extended::chunked::{MAX_EXTENDED_MSG_CHUNK_LEN, MAX_EXTENDED_MSG_LEN};
 use crate::protocol_layer::message::{ParseError, Payload};
@@ -1146,7 +1146,7 @@ impl<DRIVER: Driver, TIMER: Timer, OBS: Observer> ProtocolLayer<DRIVER, TIMER, O
     }
 
     /// Transmit an extended control message of the provided type.
-    #[cfg(any(feature = "epr", test))]
+    #[cfg(feature = "epr")]
     pub async fn transmit_extended_control_message(
         &mut self,
         message_type: ExtendedControlMessageType,

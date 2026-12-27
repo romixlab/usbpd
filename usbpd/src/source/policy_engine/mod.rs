@@ -19,7 +19,7 @@ use crate::protocol_layer::message::data::sink_capabilities::SinkCapabilities;
 use crate::protocol_layer::message::data::source_capabilities::{Kind, SourceCapabilities};
 use crate::protocol_layer::message::data::{Data, PdoKind, request};
 use crate::protocol_layer::message::extended::Extended;
-#[cfg(any(feature = "epr", test))]
+#[cfg(feature = "epr")]
 use crate::protocol_layer::message::extended::extended_control::ExtendedControlMessageType;
 use crate::protocol_layer::message::header::{
     ControlMessageType, DataMessageType, ExtendedMessageType, Header, MessageType, SpecificationRevision,
