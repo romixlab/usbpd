@@ -11,6 +11,11 @@ test-all:
     cargo nextest run --workspace
     cargo test --workspace --doc
 
+# Kani proofs that no received frame makes the message parser panic, with and without EPR (needs cargo-kani, 5 GB RAM)
+prove:
+    cargo kani -p usbpd -Z stubbing --output-format terse
+    cargo kani -p usbpd -Z stubbing --output-format terse --no-default-features
+
 # Nightly rustfmt check (rustfmt.toml uses nightly options) and clippy without warnings
 lint:
     cargo +nightly fmt --all -- --check

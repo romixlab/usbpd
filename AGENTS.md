@@ -25,6 +25,7 @@ Each change gets a line under `[Unreleased]` in [CHANGELOG.md](CHANGELOG.md), wi
 
 - `just test`: the workspace tests (`cargo nextest`, then the doctests). `just test --changed` tests only what changed against main.
 - `just lint`: nightly rustfmt check (the `rustfmt.toml` options are nightly only) and clippy with warnings as errors.
+- `just prove`: the Kani proofs that no received frame makes the message parser panic (`proofs.rs` files, `cfg(kani)`). Not in CI. Run it after a change of a parser.
 - `just build`: everything CI builds, the firmware examples included (needs the embassy submodule).
 
 ## Code conventions

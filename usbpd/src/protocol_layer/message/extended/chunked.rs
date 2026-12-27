@@ -5,6 +5,9 @@
 //!
 //! Per PD 3.2 Sec. 6.13.
 
+#[cfg(kani)]
+mod proofs;
+
 use heapless::Vec;
 
 use super::ExtendedHeader;

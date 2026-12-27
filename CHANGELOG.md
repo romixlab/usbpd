@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- `just prove`: Kani proofs that no received frame makes the message parser panic (`usbpd PRL-8 damaged-frames`).
+
 ### Changed
 
 - Breaking: `ExtendedHeader::from_bytes` and `ExtendedControl::from_bytes` return `Result<Self, ParseError>`; callers handle `InvalidLength` (`usbpd PRL-8 damaged-frames`).

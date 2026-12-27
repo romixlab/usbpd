@@ -12,6 +12,8 @@
 #[cfg(feature = "epr")]
 pub mod epr;
 pub mod message;
+#[cfg(kani)]
+mod proofs;
 
 use core::future::Future;
 use core::marker::PhantomData;

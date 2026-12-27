@@ -34,3 +34,6 @@ log = ["dep:log"]
 defmt = ["dep:defmt", "heapless/defmt", "usbpd-traits/defmt"]
 serde = ["dep:serde", "heapless/serde"]
 epr = []
+
+[lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(kani)'] }
