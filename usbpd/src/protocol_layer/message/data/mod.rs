@@ -4,9 +4,10 @@
 use core::mem::size_of;
 
 use byteorder::{ByteOrder, LittleEndian};
+use heapless::VecView;
 
-use crate::protocol_layer::message::Payload;
 use crate::protocol_layer::message::header::DataMessageType;
+use crate::protocol_layer::message::{Payload, write};
 
 /// Size of a Power Data Object in bytes.
 const PDO_SIZE: usize = size_of::<u32>();
@@ -157,23 +158,31 @@ impl Data {
     }
 
     /// Serialize message data to a slice, returning the number of written bytes.
+    ///
+    /// # Panics
+    ///
+    /// If `payload` is too short.
     pub fn to_bytes(&self, payload: &mut [u8]) -> usize {
+        write::to_slice(payload, |frame| self.write(frame))
+    }
+
+    /// Append the message data to a frame.
+    pub(crate) fn write(&self, frame: &mut VecView<u8>) {
         match self {
-            Self::Unknown => 0,
-            Self::SourceCapabilities(caps) => caps.to_bytes(payload),
-            Self::SinkCapabilities(caps) => caps.to_bytes(payload),
-            Self::Request(request::PowerSource::FixedVariableSupply(data_object)) => data_object.to_bytes(payload),
-            Self::Request(request::PowerSource::Pps(data_object)) => data_object.to_bytes(payload),
-            Self::Request(request::PowerSource::Avs(data_object)) => data_object.to_bytes(payload),
+            Self::Unknown => {}
+            Self::SourceCapabilities(caps) => caps.write(frame),
+            Self::SinkCapabilities(caps) => caps.write(frame),
+            Self::Request(
+                request::PowerSource::FixedVariableSupply(request::FixedVariableSupply(raw))
+                | request::PowerSource::Pps(request::Pps(raw))
+                | request::PowerSource::Avs(request::Avs(raw)),
+            ) => write::put(frame, &raw.to_le_bytes()),
             #[cfg(feature = "epr")]
-            Self::Request(request::PowerSource::EprRequest(epr)) => request::epr::to_bytes(epr, payload),
+            Self::Request(request::PowerSource::EprRequest(epr)) => request::epr::write(epr, frame),
             Self::Request(_) => unimplemented!(),
             #[cfg(feature = "epr")]
-            Self::EprMode(epr_mode::EprModeDataObject(data_object)) => {
-                LittleEndian::write_u32(payload, *data_object);
-                PDO_SIZE
-            }
-            Self::VendorDefined(vdm) => vdm.to_bytes(payload),
+            Self::EprMode(epr_mode::EprModeDataObject(raw)) => write::put(frame, &raw.to_le_bytes()),
+            Self::VendorDefined(vdm) => vdm.write(frame),
         }
     }
 }

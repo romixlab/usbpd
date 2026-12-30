@@ -2,10 +2,9 @@
 //!
 //! Per PD 3.2 Sec. 6.5.14.
 
-use byteorder::{ByteOrder, LittleEndian};
 use proc_bitfield::bitfield;
 
-use crate::protocol_layer::message::ParseError;
+use crate::protocol_layer::message::{ParseError, write};
 
 /// Types of extended control message.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -71,9 +70,12 @@ bitfield!(
 
 impl ExtendedControl {
     /// Store the extended control message in a binary buffer, returning the written size in number of bytes.
+    ///
+    /// # Panics
+    ///
+    /// If `buf` is too short.
     pub fn to_bytes(self, buf: &mut [u8]) -> usize {
-        LittleEndian::write_u16(buf, self.0);
-        2
+        write::array_to_slice(buf, self.0.to_le_bytes())
     }
 
     /// Set the extended control message type from a typed value.

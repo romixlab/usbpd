@@ -24,6 +24,7 @@ use embassy_futures::select::{Either, select};
 use heapless::{Deque, Vec};
 use message::Message;
 use message::data::{Data, request};
+use message::extended::ExtendedHeader;
 #[cfg(feature = "epr")]
 use message::extended::extended_control::ExtendedControlMessageType;
 use message::header::{ControlMessageType, DataMessageType, ExtendedMessageType, Header, MessageType};
@@ -35,8 +36,10 @@ use crate::observe::{Observation, Observer};
 use crate::protocol_layer::message::data::source_capabilities::SourceCapabilities;
 #[cfg(feature = "epr")]
 use crate::protocol_layer::message::extended::Extended;
-use crate::protocol_layer::message::extended::chunked::{MAX_EXTENDED_MSG_CHUNK_LEN, MAX_EXTENDED_MSG_LEN};
-use crate::protocol_layer::message::{ParseError, Payload};
+use crate::protocol_layer::message::extended::chunked::{
+    ChunkedMessageSender, MAX_EXTENDED_MSG_CHUNK_LEN, MAX_EXTENDED_MSG_LEN,
+};
+use crate::protocol_layer::message::{ParseError, Payload, write};
 use crate::timers::{Timer, TimerType};
 
 /// Maximum message size including headers and payload.
@@ -52,6 +55,9 @@ const MSG_HEADER_SIZE: usize = 2;
 
 /// Size of the extended message header in bytes.
 const EXT_HEADER_SIZE: usize = 2;
+
+/// Maximum size of a frame with one chunk of an extended message: 7 data objects after the message header.
+const CHUNK_FRAME_SIZE_MAX: usize = MSG_HEADER_SIZE + EXT_HEADER_SIZE + MAX_EXTENDED_MSG_CHUNK_LEN;
 
 /// Errors that can occur in the protocol layer.
 #[derive(thiserror::Error, Debug)]
@@ -532,33 +538,34 @@ impl<DRIVER: Driver, TIMER: Timer, OBS: Observer> ProtocolLayer<DRIVER, TIMER, O
         let sop = message.sop;
 
         if let Some(Payload::Extended(extended)) = &message.payload {
-            let mut data = [0u8; MAX_EXTENDED_MSG_LEN];
-            let data_size = extended.to_bytes(&mut data);
-            return self.transmit_chunked(message.header, sop, &data[..data_size]).await;
+            let mut data = Vec::<u8, MAX_EXTENDED_MSG_LEN>::new();
+            extended.write(&mut data);
+            return self.transmit_chunked(message.header, sop, &data).await;
         }
 
         message.header = self.stamp_header(message.header, sop);
-        let mut buffer = Self::get_message_buffer();
-        let size = message.to_bytes(&mut buffer);
-        self.transmit_frame(sop, &buffer[..size]).await
+        let mut frame = Vec::<u8, MAX_MESSAGE_SIZE>::new();
+        message.write(&mut frame);
+        self.transmit_frame(sop, &frame).await
     }
 
     /// Serialize one chunk of an extended message: the message header with the chunk's object count, the
     /// extended header and the chunk data, padded to a whole data object (per PD 3.2 Sec. 6.2.1.2).
     ///
-    /// Returns the number of bytes written.
-    fn chunk_to_bytes(header: Header, data_size: usize, chunk_number: u8, chunk: &[u8], buffer: &mut [u8]) -> usize {
+    /// # Panics
+    ///
+    /// If `chunk` is longer than [`MAX_EXTENDED_MSG_CHUNK_LEN`].
+    fn chunk_to_bytes(header: Header, ext_header: ExtendedHeader, chunk: &[u8]) -> Vec<u8, CHUNK_FRAME_SIZE_MAX> {
         let num_objects = (EXT_HEADER_SIZE + chunk.len()).div_ceil(4);
-        let ext_header = message::extended::ExtendedHeader::new(data_size as u16)
-            .with_chunked(true)
-            .with_chunk_number(chunk_number);
 
-        let mut offset = header.with_num_objects(num_objects as u8).to_bytes(buffer);
-        offset += ext_header.to_bytes(&mut buffer[offset..]);
-        buffer[offset..offset + chunk.len()].copy_from_slice(chunk);
-        let end = MSG_HEADER_SIZE + num_objects * 4;
-        buffer[offset + chunk.len()..end].fill(0);
-        end
+        let mut frame = Vec::new();
+        write::put(&mut frame, &header.with_num_objects(num_objects as u8).0.to_le_bytes());
+        write::put(&mut frame, &ext_header.0.to_le_bytes());
+        write::put(&mut frame, chunk);
+        while frame.len() < MSG_HEADER_SIZE + num_objects * 4 {
+            write::put(&mut frame, &[0]);
+        }
+        frame
     }
 
     /// Send an extended message in chunks of up to 26 bytes, per PD 3.2 Sec. 6.12.2.1.3 (Chunked Tx state machine).
@@ -571,33 +578,23 @@ impl<DRIVER: Driver, TIMER: Timer, OBS: Observer> ProtocolLayer<DRIVER, TIMER, O
         let MessageType::Extended(message_type) = header.message_type() else {
             unreachable!("only extended messages are chunked");
         };
-        let chunk_count = data.len().div_ceil(MAX_EXTENDED_MSG_CHUNK_LEN).max(1);
+        let chunks = ChunkedMessageSender::new(data);
+        let chunk_count = chunks.total_chunks();
 
-        for chunk_number in 0..chunk_count {
-            let start = chunk_number * MAX_EXTENDED_MSG_CHUNK_LEN;
-            let end = (start + MAX_EXTENDED_MSG_CHUNK_LEN).min(data.len());
-
-            // A chunk frame is at most 30 bytes: header, extended header and 26 data bytes.
-            let mut buffer = [0u8; MSG_HEADER_SIZE + EXT_HEADER_SIZE + MAX_EXTENDED_MSG_CHUNK_LEN];
-            let size = Self::chunk_to_bytes(
-                self.stamp_header(header, sop),
-                data.len(),
-                chunk_number as u8,
-                &data[start..end],
-                &mut buffer,
-            );
+        for (chunk_number, (ext_header, chunk)) in (0..chunk_count).zip(chunks) {
+            let frame = Self::chunk_to_bytes(self.stamp_header(header, sop), ext_header, chunk);
             trace!(
                 "Transmit chunk {} of {} for {:?}",
                 chunk_number, chunk_count, message_type
             );
-            self.transmit_frame(sop, &buffer[..size]).await?;
+            self.transmit_frame(sop, &frame).await?;
 
             if chunk_number + 1 == chunk_count {
                 break;
             }
 
             match self.wait_for_chunk_request(sop, message_type).await? {
-                Some(requested) if requested as usize == chunk_number + 1 => {}
+                Some(requested) if requested == chunk_number + 1 => {}
                 Some(requested) => {
                     trace!("Chunk {} requested, expected {}", requested, chunk_number + 1);
                     return Err(TxError::ChunkedTransmissionFailed.into());
@@ -760,15 +757,13 @@ impl<DRIVER: Driver, TIMER: Timer, OBS: Observer> ProtocolLayer<DRIVER, TIMER, O
             template = template.with_spec_revision(revision);
         }
 
-        let mut buffer = Self::get_message_buffer();
-        let size = Message::new(Header::new_control(
+        let header = Header::new_control(
             template,
             Counter::new_from_value(CounterType::MessageId, message_id),
             ControlMessageType::GoodCRC,
-        ))
-        .to_bytes(&mut buffer);
+        );
 
-        Ok(self.transmit_inner(received.sop, &buffer[..size]).await?)
+        Ok(self.transmit_inner(received.sop, &header.0.to_le_bytes()).await?)
     }
 
     /// Handle acknowledgement and retransmission detection for a received message.
@@ -810,7 +805,7 @@ impl<DRIVER: Driver, TIMER: Timer, OBS: Observer> ProtocolLayer<DRIVER, TIMER, O
     /// Per PD 3.2 Sec. 6.2.1.2, every chunk but the last has [`MAX_EXTENDED_MSG_CHUNK_LEN`] bytes of data.
     fn check_chunk(
         message_type: ExtendedMessageType,
-        ext_header: message::extended::ExtendedHeader,
+        ext_header: ExtendedHeader,
         chunk: &[u8],
     ) -> Result<(), ParseError> {
         let data_size = ext_header.data_size() as usize;
@@ -1185,7 +1180,7 @@ impl<DRIVER: Driver, TIMER: Timer, OBS: Observer> ProtocolLayer<DRIVER, TIMER, O
         trace!("Transmit chunk request for {:?} chunk {}", message_type, chunk_number);
 
         // Build extended header for chunk request
-        let ext_header = message::extended::ExtendedHeader::default()
+        let ext_header = ExtendedHeader::default()
             .with_chunked(true)
             .with_request_chunk(true)
             .with_chunk_number(chunk_number);
@@ -1197,15 +1192,13 @@ impl<DRIVER: Driver, TIMER: Timer, OBS: Observer> ProtocolLayer<DRIVER, TIMER, O
         );
 
         // Build message bytes manually
-        let mut buffer = Self::get_message_buffer();
-        let mut offset = header.to_bytes(&mut buffer);
-        offset += ext_header.to_bytes(&mut buffer[offset..]);
+        let [header_0, header_1] = header.0.to_le_bytes();
+        let [ext_header_0, ext_header_1] = ext_header.0.to_le_bytes();
         // Pad to 4-byte Data Object boundary per PD 3.2.
         // Extended header is 2 bytes, so add 2 bytes padding to complete the Data Object.
-        // Buffer is already zeroed, so just advance offset.
-        offset += 2;
+        let frame = [header_0, header_1, ext_header_0, ext_header_1, 0, 0];
 
-        match self.transmit_frame(sop, &buffer[..offset]).await {
+        match self.transmit_frame(sop, &frame).await {
             Ok(()) => Ok(()),
             Err(ProtocolError::RxError(error)) => Err(error),
             Err(ProtocolError::TxError(TxError::HardReset)) => Err(RxError::HardReset),
@@ -1458,8 +1451,6 @@ mod tests {
     /// Build a serialized single-chunk Extended_Control (`EPR_KeepAlive_Ack`) frame from the partner,
     /// exercising the extended-message parking path during a `GoodCRC` wait.
     fn extended_control_bytes(message_id: u8) -> [u8; 8] {
-        use byteorder::{ByteOrder, LittleEndian};
-
         use crate::protocol_layer::message::extended::ExtendedHeader;
         use crate::protocol_layer::message::extended::extended_control::{ExtendedControl, ExtendedControlMessageType};
 
@@ -1482,7 +1473,7 @@ mod tests {
         let mut buffer = [0u8; 8];
         let mut offset = header.to_bytes(&mut buffer);
         offset += ext_header.to_bytes(&mut buffer[offset..]);
-        LittleEndian::write_u16(&mut buffer[offset..], control.0);
+        control.to_bytes(&mut buffer[offset..]);
         buffer
     }
 
@@ -1910,16 +1901,14 @@ mod tests {
             crate::PowerRole::Sink,
             super::message::header::SpecificationRevision::R3_X,
         );
-        let mut buffer = [0xFFu8; 32];
-        let size = ProtocolLayer::<DummyDriver<MAX_DATA_MESSAGE_SIZE>, DummyTimer>::chunk_to_bytes(
+        let ext_header = super::ExtendedHeader::new(30).with_chunked(true).with_chunk_number(1);
+        let buffer = ProtocolLayer::<DummyDriver<MAX_DATA_MESSAGE_SIZE>, DummyTimer>::chunk_to_bytes(
             header,
-            30,
-            1,
+            ext_header,
             &[1, 2, 3, 4],
-            &mut buffer,
         );
         // Header (2) + extended header (2) + 4 data bytes, padded to 2 data objects.
-        assert_eq!(size, 10);
+        assert_eq!(buffer.len(), 10);
         assert_eq!(Header(u16::from_le_bytes([buffer[0], buffer[1]])).num_objects(), 2);
         assert_eq!(&buffer[4..10], &[1, 2, 3, 4, 0, 0]);
     }

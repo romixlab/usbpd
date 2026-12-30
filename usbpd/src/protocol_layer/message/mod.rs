@@ -3,12 +3,14 @@
 pub mod data;
 pub mod extended;
 pub mod header;
+pub(crate) mod write;
 
 #[cfg(test)]
 #[cfg(feature = "epr")]
 mod epr_messages_test;
 
 use header::{Header, MessageType};
+use heapless::VecView;
 pub use usbpd_traits::Sop;
 
 use crate::protocol_layer::message::extended::ExtendedHeader;
@@ -117,21 +119,30 @@ impl Message {
     }
 
     /// Serialize a message to a slice, returning the number of written bytes.
+    ///
+    /// # Panics
+    ///
+    /// If `buffer` is too short.
     pub fn to_bytes(&self, buffer: &mut [u8]) -> usize {
-        let header_len = self.header.to_bytes(buffer);
+        write::to_slice(buffer, |frame| self.write(frame))
+    }
+
+    /// Append the message to a frame.
+    pub(crate) fn write(&self, frame: &mut VecView<u8>) {
+        write::put(frame, &self.header.0.to_le_bytes());
 
         match self.payload.as_ref() {
-            Some(Payload::Data(data)) => header_len + data.to_bytes(&mut buffer[header_len..]),
+            Some(Payload::Data(data)) => data.write(frame),
             Some(Payload::Extended(extended)) => {
                 // Per PD 3.2 Sec. 6.2.1.2.1: use chunked mode for compatibility with more PHYs.
                 // Most power supplies don't support unchunked extended messages.
                 let extended_header = ExtendedHeader::new(extended.data_size())
                     .with_chunked(true)
                     .with_chunk_number(0);
-                let ext_header_len = extended_header.to_bytes(&mut buffer[header_len..]);
-                header_len + ext_header_len + extended.to_bytes(&mut buffer[header_len + ext_header_len..])
+                write::put(frame, &extended_header.0.to_le_bytes());
+                extended.write(frame);
             }
-            None => header_len,
+            None => {}
         }
     }
 

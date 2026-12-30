@@ -13,6 +13,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- A `to_bytes` buffer that is too short panics with a message that names the cause (`usbpd PRL-9 lengths-in-types`).
 - Breaking: `ExtendedHeader::from_bytes` and `ExtendedControl::from_bytes` return `Result<Self, ParseError>`; callers handle `InvalidLength` (`usbpd PRL-8 damaged-frames`).
 - `Message::from_bytes` returns `InvalidLength` for a data message with fewer data objects than its header announces (`usbpd PRL-8 damaged-frames`).
 

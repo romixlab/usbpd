@@ -1,5 +1,5 @@
 //! Definitions of source capabilities data message content.
-use heapless::Vec;
+use heapless::{Vec, VecView};
 use proc_bitfield::bitfield;
 use uom::si::electric_current::centiampere;
 use uom::si::electric_potential::decivolt;
@@ -8,6 +8,7 @@ use super::PdoKind;
 use crate::_50milliamperes_mod::_50milliamperes;
 use crate::_50millivolts_mod::_50millivolts;
 use crate::_250milliwatts_mod::_250milliwatts;
+use crate::protocol_layer::message::write;
 use crate::units::{ElectricCurrent, ElectricPotential, Power};
 
 /// Kinds of supplies that can be reported within source capabilities.
@@ -381,14 +382,17 @@ impl SourceCapabilities {
     /// Convert to bytes for transmission.
     ///
     /// Each PDO is 4 bytes, little-endian.
+    ///
+    /// # Panics
+    ///
+    /// If `buffer` is too short.
     pub fn to_bytes(&self, buffer: &mut [u8]) -> usize {
-        let mut offset = 0;
-        for pdo in &self.0 {
-            let raw = pdo.to_raw();
-            buffer[offset..offset + 4].copy_from_slice(&raw.to_le_bytes());
-            offset += 4;
-        }
-        offset
+        write::to_slice(buffer, |frame| self.write(frame))
+    }
+
+    /// Append the PDOs to a frame.
+    pub(crate) fn write(&self, frame: &mut VecView<u8>) {
+        write::put_objects(frame, self.0.iter().map(|pdo| pdo.to_raw()));
     }
 }
 

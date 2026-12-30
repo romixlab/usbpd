@@ -3,11 +3,10 @@
 //! Per PD 3.2 Sec. 6.2.1.1.
 use core::convert::TryFrom;
 
-use byteorder::{ByteOrder, LittleEndian};
 use proc_bitfield::bitfield;
 
 use crate::counters::Counter;
-use crate::protocol_layer::message::ParseError;
+use crate::protocol_layer::message::{ParseError, write};
 use crate::{DataRole, PowerRole};
 
 bitfield! {
@@ -119,9 +118,12 @@ impl Header {
     }
 
     /// Serialize the header to its binary representation.
+    ///
+    /// # Panics
+    ///
+    /// If `buf` is too short.
     pub fn to_bytes(self, buf: &mut [u8]) -> usize {
-        LittleEndian::write_u16(buf, self.0);
-        2
+        write::array_to_slice(buf, self.0.to_le_bytes())
     }
 
     /// Extract the message type that the header encodes.

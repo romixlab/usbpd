@@ -3,8 +3,10 @@
 //! Every conversion from raw bits is total: reserved or unknown values decode to a `Reserved` or `Other`
 //! variant that keeps the raw value, so a malformed VDM from the port partner can never panic.
 use byteorder::{ByteOrder, LittleEndian};
-use heapless::Vec;
+use heapless::{Vec, VecView};
 use proc_bitfield::bitfield;
+
+use crate::protocol_layer::message::write;
 
 /// Size of a VDM header or VDO in bytes.
 const VDO_SIZE: usize = core::mem::size_of::<u32>();
@@ -64,14 +66,18 @@ impl VendorDefined {
     }
 
     /// Serialize the VDM to a slice, returning the number of written bytes.
+    ///
+    /// # Panics
+    ///
+    /// If `buf` is too short.
     pub fn to_bytes(&self, buf: &mut [u8]) -> usize {
-        LittleEndian::write_u32(buf, self.header.into());
-        let mut offset = VDO_SIZE;
-        for vdo in &self.vdos {
-            LittleEndian::write_u32(&mut buf[offset..], *vdo);
-            offset += VDO_SIZE;
-        }
-        offset
+        write::to_slice(buf, |frame| self.write(frame))
+    }
+
+    /// Append the VDM header and the VDOs to a frame.
+    pub(crate) fn write(&self, frame: &mut VecView<u8>) {
+        write::put(frame, &u32::from(self.header).to_le_bytes());
+        write::put_objects(frame, self.vdos.iter().copied());
     }
 
     /// The structured VDM header, if this is a structured VDM.
@@ -282,7 +288,7 @@ bitfield! {
 
 impl VdmHeaderRaw {
     pub fn to_bytes(self, buf: &mut [u8]) {
-        LittleEndian::write_u32(buf, self.0);
+        write::array_to_slice(buf, self.0.to_le_bytes());
     }
 }
 
@@ -310,7 +316,7 @@ bitfield! {
 
 impl VdmHeaderStructured {
     pub fn to_bytes(self, buf: &mut [u8]) {
-        LittleEndian::write_u32(buf, self.0);
+        write::array_to_slice(buf, self.0.to_le_bytes());
     }
 
     /// A structured VDM header for SVID `svid`, version 2.1, with the given command and command type.
@@ -409,7 +415,7 @@ bitfield! {
 
 impl VdmHeaderUnstructured {
     pub fn to_bytes(self, buf: &mut [u8]) {
-        LittleEndian::write_u32(buf, self.0);
+        write::array_to_slice(buf, self.0.to_le_bytes());
     }
 }
 
@@ -436,7 +442,7 @@ bitfield! {
 
 impl VdmIdentityHeader {
     pub fn to_bytes(self, buf: &mut [u8]) {
-        LittleEndian::write_u32(buf, self.0);
+        write::array_to_slice(buf, self.0.to_le_bytes());
     }
 }
 
@@ -550,7 +556,7 @@ bitfield! {
 
 impl CertStatVDO {
     pub fn to_bytes(self, buf: &mut [u8]) {
-        LittleEndian::write_u32(buf, self.0);
+        write::array_to_slice(buf, self.0.to_le_bytes());
     }
 }
 
@@ -566,7 +572,7 @@ bitfield! {
 
 impl ProductVDO {
     pub fn to_bytes(self, buf: &mut [u8]) {
-        LittleEndian::write_u32(buf, self.0);
+        write::array_to_slice(buf, self.0.to_le_bytes());
     }
 }
 
@@ -587,7 +593,7 @@ bitfield! {
 
 impl UFPTypeVDO {
     pub fn to_bytes(self, buf: &mut [u8]) {
-        LittleEndian::write_u32(buf, self.0);
+        write::array_to_slice(buf, self.0.to_le_bytes());
     }
 }
 
@@ -720,7 +726,7 @@ bitfield! {
 
 impl DisplayPortCapabilities {
     pub fn to_bytes(self, buf: &mut [u8]) {
-        LittleEndian::write_u32(buf, self.0);
+        write::array_to_slice(buf, self.0.to_le_bytes());
     }
 }
 

@@ -2,13 +2,14 @@
 //!
 //! EPR_Request and EPR AVS request construction, per PD 3.2 Sec. 6.4.9.
 
-use byteorder::{ByteOrder, LittleEndian};
+use heapless::VecView;
 use proc_bitfield::bitfield;
 
 use super::super::request::{Avs, CurrentRequest, Error, PowerSource};
 use super::super::source_capabilities::{Augmented, PowerDataObject, SourceCapabilities};
 use crate::_25millivolts_mod::_25millivolts;
 use crate::_50milliamperes_mod::_50milliamperes;
+use crate::protocol_layer::message::write;
 use crate::protocol_layer::request::IndexedAugmented;
 use crate::units::ElectricPotential;
 
@@ -101,13 +102,7 @@ pub fn new_epr_avs(
     Ok(PowerSource::EprRequest(EprRequestDataObject { rdo, pdo: pdo_copy }))
 }
 
-/// Serialize the EPR request's two data objects (RDO + PDO copy) to a slice,
-/// returning the number of written bytes.
-pub(crate) fn to_bytes(epr: &EprRequestDataObject, payload: &mut [u8]) -> usize {
-    // Write RDO (raw u32)
-    LittleEndian::write_u32(payload, epr.rdo);
-    // Write PDO copy as raw u32
-    let raw_pdo = epr.pdo.to_raw();
-    LittleEndian::write_u32(&mut payload[4..], raw_pdo);
-    8
+/// Append the EPR request's two data objects (RDO + PDO copy) to a frame.
+pub(crate) fn write(epr: &EprRequestDataObject, frame: &mut VecView<u8>) {
+    write::put_objects(frame, [epr.rdo, epr.pdo.to_raw()].into_iter());
 }

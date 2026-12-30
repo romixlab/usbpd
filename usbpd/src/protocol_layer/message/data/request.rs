@@ -1,5 +1,4 @@
 //! Definitions of request data message content.
-use byteorder::{ByteOrder, LittleEndian};
 use proc_bitfield::bitfield;
 use uom::si::electric_current::{self, centiampere};
 use uom::si::{self};
@@ -9,6 +8,7 @@ use crate::_20millivolts_mod::_20millivolts;
 use crate::_25millivolts_mod::_25millivolts;
 use crate::_50milliamperes_mod::_50milliamperes;
 use crate::_250milliwatts_mod::_250milliwatts;
+use crate::protocol_layer::message::write;
 use crate::units::{ElectricCurrent, ElectricPotential};
 
 #[cfg(feature = "epr")]
@@ -50,8 +50,7 @@ bitfield! {
 
 impl FixedVariableSupply {
     pub fn to_bytes(self, buf: &mut [u8]) -> usize {
-        LittleEndian::write_u32(buf, self.0);
-        4
+        write::array_to_slice(buf, self.0.to_le_bytes())
     }
 
     pub fn operating_current(&self) -> ElectricCurrent {
@@ -93,7 +92,7 @@ bitfield! {
 
 impl Battery {
     pub fn to_bytes(self, buf: &mut [u8]) {
-        LittleEndian::write_u32(buf, self.0);
+        write::array_to_slice(buf, self.0.to_le_bytes());
     }
 
     pub fn operating_power(&self) -> si::u32::Power {
@@ -133,8 +132,7 @@ bitfield!(
 
 impl Pps {
     pub fn to_bytes(self, buf: &mut [u8]) -> usize {
-        LittleEndian::write_u32(buf, self.0);
-        4
+        write::array_to_slice(buf, self.0.to_le_bytes())
     }
 
     pub fn output_voltage(&self) -> ElectricPotential {
@@ -176,8 +174,7 @@ bitfield!(
 
 impl Avs {
     pub fn to_bytes(self, buf: &mut [u8]) -> usize {
-        LittleEndian::write_u32(buf, self.0);
-        4
+        write::array_to_slice(buf, self.0.to_le_bytes())
     }
 
     pub fn output_voltage(&self) -> ElectricPotential {

@@ -323,13 +323,21 @@ impl<'a> ChunkedMessageSender<'a> {
 
     /// Get a specific chunk by number (for responding to chunk requests).
     pub fn get_chunk(&self, chunk_number: u8) -> Option<(ExtendedHeader, &[u8])> {
+        self.chunk(chunk_number)
+    }
+
+    /// As [`Self::get_chunk`], with the lifetime of the data.
+    fn chunk(&self, chunk_number: u8) -> Option<(ExtendedHeader, &'a [u8])> {
         if chunk_number >= self.total_chunks {
             return None;
         }
 
-        let start = chunk_number as usize * MAX_EXTENDED_MSG_CHUNK_LEN;
-        let end = core::cmp::min(start + MAX_EXTENDED_MSG_CHUNK_LEN, self.data.len());
-        let chunk_data = &self.data[start..end];
+        // `chunks` gives no chunk for a message without data, which is sent as one empty chunk.
+        let chunk_data = if self.data.is_empty() {
+            self.data
+        } else {
+            self.data.chunks(MAX_EXTENDED_MSG_CHUNK_LEN).nth(chunk_number.into())?
+        };
 
         let ext_header = ExtendedHeader::new(self.data.len() as u16)
             .with_chunked(true)
@@ -348,21 +356,9 @@ impl<'a> Iterator for ChunkedMessageSender<'a> {
     type Item = (ExtendedHeader, &'a [u8]);
 
     fn next(&mut self) -> Option<Self::Item> {
-        if self.is_complete() {
-            return None;
-        }
-
-        let start = self.current_chunk as usize * MAX_EXTENDED_MSG_CHUNK_LEN;
-        let end = core::cmp::min(start + MAX_EXTENDED_MSG_CHUNK_LEN, self.data.len());
-        let chunk_data = &self.data[start..end];
-
-        let ext_header = ExtendedHeader::new(self.data.len() as u16)
-            .with_chunked(true)
-            .with_chunk_number(self.current_chunk);
-
+        let chunk = self.chunk(self.current_chunk)?;
         self.current_chunk += 1;
-
-        Some((ext_header, chunk_data))
+        Some(chunk)
     }
 
     fn size_hint(&self) -> (usize, Option<usize>) {

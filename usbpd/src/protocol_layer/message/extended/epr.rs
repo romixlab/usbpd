@@ -3,24 +3,20 @@
 //! Serialization of EPR source/sink capability lists, per PD 3.2 Sec. 6.5.15.
 
 use byteorder::{ByteOrder, LittleEndian};
-use heapless::Vec;
+use heapless::{Vec, VecView};
 
 use crate::protocol_layer::message::data::sink_capabilities::SinkPowerDataObject;
 use crate::protocol_layer::message::data::source_capabilities::PowerDataObject;
+use crate::protocol_layer::message::write;
 
-/// Serialize an EPR PDO list to a slice, returning the number of written bytes.
+/// Append an EPR PDO list to `data`.
 ///
 /// Used by both `EPR_Source_Capabilities` (SPR PDOs including AVS) and `EPR_Sink_Capabilities`.
-pub(crate) fn serialize_pdos<PDO>(pdos: &[PDO], payload: &mut [u8]) -> usize
+pub(crate) fn write_pdos<PDO>(pdos: &[PDO], data: &mut VecView<u8>)
 where
     PDO: PdoRaw,
 {
-    let mut written = 0;
-    for pdo in pdos {
-        LittleEndian::write_u32(&mut payload[written..written + 4], pdo.pdo_raw());
-        written += 4;
-    }
-    written
+    write::put_objects(data, pdos.iter().map(PdoRaw::pdo_raw));
 }
 
 /// A PDO that can be converted to its raw `u32` representation.

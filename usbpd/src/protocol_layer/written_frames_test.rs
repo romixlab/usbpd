@@ -444,7 +444,7 @@ fn test_objects_to_bytes() {
 
 /// A buffer that is too short never gives a truncated frame.
 #[test]
-#[should_panic]
+#[should_panic = "the buffer is shorter than the message"]
 fn test_message_to_bytes_checks_buffer() {
     let layer = source();
     let vdm = VendorDefined::new(VdmHeader::from(0xFF00_A001), &[0x0102_0304]);
@@ -454,7 +454,7 @@ fn test_message_to_bytes_checks_buffer() {
 
 /// A number that does not fit its buffer is not written in part.
 #[test]
-#[should_panic]
+#[should_panic = "the buffer is shorter than the number"]
 fn test_object_to_bytes_checks_buffer() {
     vdm::VdmHeaderStructured(0).to_bytes(&mut [0; 3]);
 }

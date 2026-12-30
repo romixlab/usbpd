@@ -6,15 +6,15 @@ pub mod chunked;
 #[cfg(feature = "epr")]
 pub mod epr;
 pub mod extended_control;
-use byteorder::{ByteOrder, LittleEndian};
 #[cfg(feature = "epr")]
 use heapless::Vec;
+use heapless::VecView;
 use proc_bitfield::bitfield;
 
-use crate::protocol_layer::message::ParseError;
 #[cfg(feature = "epr")]
 use crate::protocol_layer::message::data;
 use crate::protocol_layer::message::header::ExtendedMessageType;
+use crate::protocol_layer::message::{ParseError, write};
 
 /// Extended message payload types, per PD 3.2 Sec. 6.5.
 #[derive(Debug, Clone)]
@@ -93,15 +93,24 @@ impl Extended {
     }
 
     /// Serialize message data to a slice, returning the number of written bytes.
+    ///
+    /// # Panics
+    ///
+    /// If `payload` is too short.
     pub fn to_bytes(&self, payload: &mut [u8]) -> usize {
+        write::to_slice(payload, |data| self.write(data))
+    }
+
+    /// Append the message data to `data`.
+    pub(crate) fn write(&self, data: &mut VecView<u8>) {
         match self {
-            Self::Unknown => 0,
+            Self::Unknown => {}
             Self::SourceCapabilitiesExtended => unimplemented!(),
-            Self::ExtendedControl(control) => control.to_bytes(payload),
+            Self::ExtendedControl(control) => write::put(data, &control.0.to_le_bytes()),
             #[cfg(feature = "epr")]
-            Self::EprSourceCapabilities(pdos) => epr::serialize_pdos(pdos, payload),
+            Self::EprSourceCapabilities(pdos) => epr::write_pdos(pdos, data),
             #[cfg(feature = "epr")]
-            Self::EprSinkCapabilities(pdos) => epr::serialize_pdos(pdos, payload),
+            Self::EprSinkCapabilities(pdos) => epr::write_pdos(pdos, data),
         }
     }
 }
@@ -132,9 +141,12 @@ impl ExtendedHeader {
     }
 
     /// Serialize the extended header into the buffer, returning bytes written.
+    ///
+    /// # Panics
+    ///
+    /// If `buf` is too short.
     pub fn to_bytes(self, buf: &mut [u8]) -> usize {
-        LittleEndian::write_u16(buf, self.0);
-        2
+        write::array_to_slice(buf, self.0.to_le_bytes())
     }
 
     /// Parse an extended header from the first two bytes of `buf`.
