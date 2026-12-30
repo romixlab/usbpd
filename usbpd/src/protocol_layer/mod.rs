@@ -28,7 +28,7 @@ use message::extended::ExtendedHeader;
 #[cfg(feature = "epr")]
 use message::extended::extended_control::ExtendedControlMessageType;
 use message::header::{ControlMessageType, DataMessageType, ExtendedMessageType, Header, MessageType};
-use usbpd_traits::{Driver, DriverRxError, DriverTxError, Sop};
+use usbpd_traits::{Driver, DriverRxError, DriverTxError, RxFrame, Sop};
 
 use crate::PowerRole;
 use crate::counters::{Counter, CounterType, Error as CounterError};
@@ -58,6 +58,13 @@ const EXT_HEADER_SIZE: usize = 2;
 
 /// Maximum size of a frame with one chunk of an extended message: 7 data objects after the message header.
 const CHUNK_FRAME_SIZE_MAX: usize = MSG_HEADER_SIZE + EXT_HEADER_SIZE + MAX_EXTENDED_MSG_CHUNK_LEN;
+
+/// A received frame.
+struct ReceivedFrame<'a> {
+    sop: Sop,
+    /// Message header and data, as long as the driver reports.
+    bytes: &'a [u8],
+}
 
 /// Errors that can occur in the protocol layer.
 #[derive(thiserror::Error, Debug)]
@@ -324,7 +331,7 @@ impl<DRIVER: Driver, TIMER: Timer, OBS: Observer> ProtocolLayer<DRIVER, TIMER, O
                 continue;
             };
 
-            match Message::from_bytes(&buffer[..frame.len]) {
+            match Message::from_bytes(frame.bytes) {
                 Ok(message) => return Ok(message.with_sop(frame.sop)),
                 Err(error) => trace!("Dropping frame with parse error: {:?}", error),
             }
@@ -333,16 +340,24 @@ impl<DRIVER: Driver, TIMER: Timer, OBS: Observer> ProtocolLayer<DRIVER, TIMER, O
 
     /// Receive one frame from the driver.
     ///
-    /// Returns `Ok(None)` for frames to skip: discarded ones, and a Cable Reset (which resets the cable SOPs).
-    async fn driver_receive(&mut self, buffer: &mut [u8]) -> Result<Option<usbpd_traits::RxFrame>, RxError> {
+    /// Returns `Ok(None)` for frames to skip: discarded ones, those longer than `buffer`, and a Cable Reset (which
+    /// resets the cable SOPs).
+    async fn driver_receive<'a>(&mut self, buffer: &'a mut [u8]) -> Result<Option<ReceivedFrame<'a>>, RxError> {
         match self.driver.receive(buffer).await {
-            Ok(frame) => {
-                let observed = buffer.get(..frame.len).unwrap_or(buffer);
-                self.observer.observe(Observation::Received {
-                    sop: frame.sop,
-                    frame: observed,
-                });
-                Ok(Some(frame))
+            Ok(RxFrame { sop, len }) => {
+                let buffer: &'a [u8] = buffer;
+                // The only place that turns a received length into a slice.
+                let Some(bytes) = buffer.get(..len) else {
+                    self.observer.observe(Observation::Received { sop, frame: buffer });
+                    let error = ParseError::InvalidLength {
+                        expected: buffer.len(),
+                        found: len,
+                    };
+                    trace!("Dropping frame with parse error: {:?}", error);
+                    return Ok(None);
+                };
+                self.observer.observe(Observation::Received { sop, frame: bytes });
+                Ok(Some(ReceivedFrame { sop, bytes }))
             }
             Err(DriverRxError::Discarded) => {
                 self.observer.observe(Observation::ReceiveDiscarded);
@@ -626,13 +641,13 @@ impl<DRIVER: Driver, TIMER: Timer, OBS: Observer> ProtocolLayer<DRIVER, TIMER, O
                 let Some(frame) = self.driver_receive(&mut buffer).await? else {
                     continue;
                 };
-                if frame.len < MSG_HEADER_SIZE {
-                    continue;
-                }
-
                 // Per PD 3.2 Sec. 6.6.1, a corrupt header is dropped.
-                let Ok(header) = Header::from_bytes(&buffer[..MSG_HEADER_SIZE]) else {
-                    continue;
+                let (header, after_header) = match Header::split_from(frame.bytes) {
+                    Ok(parts) => parts,
+                    Err(error) => {
+                        trace!("Dropping frame with parse error: {:?}", error);
+                        continue;
+                    }
                 };
                 if matches!(header.message_type(), MessageType::Control(ControlMessageType::GoodCRC)) {
                     continue;
@@ -640,7 +655,7 @@ impl<DRIVER: Driver, TIMER: Timer, OBS: Observer> ProtocolLayer<DRIVER, TIMER, O
 
                 // Per PD 3.2 Sec. 5.6.3, a damaged frame is dropped without a GoodCRC. It does not end the wait.
                 // A Chunk Request is not a complete message, so it does not parse as one.
-                let parsed = Message::from_bytes(&buffer[..frame.len]);
+                let parsed = Message::from_bytes(frame.bytes);
                 if let Err(error) = &parsed
                     && !matches!(error, ParseError::ChunkedExtendedMessage { .. })
                 {
@@ -655,8 +670,7 @@ impl<DRIVER: Driver, TIMER: Timer, OBS: Observer> ProtocolLayer<DRIVER, TIMER, O
 
                 if frame.sop == sop
                     && header.message_type() == MessageType::Extended(message_type)
-                    && let Ok(ext_header) =
-                        message::extended::ExtendedHeader::from_bytes(&buffer[MSG_HEADER_SIZE..frame.len])
+                    && let Ok(ext_header) = ExtendedHeader::from_bytes(after_header)
                     && ext_header.request_chunk()
                 {
                     return Ok(Some(ext_header.chunk_number()));
@@ -857,14 +871,11 @@ impl<DRIVER: Driver, TIMER: Timer, OBS: Observer> ProtocolLayer<DRIVER, TIMER, O
             let Some(frame) = self.driver_receive(&mut buffer).await? else {
                 continue;
             };
-            let (sop, length) = (frame.sop, frame.len);
-            if length < MSG_HEADER_SIZE {
-                continue;
-            }
+            let sop = frame.sop;
 
             // Parse header early to handle chunking.
-            let header = match Header::from_bytes(&buffer[..MSG_HEADER_SIZE]) {
-                Ok(header) => header,
+            let (header, after_header) = match Header::split_from(frame.bytes) {
+                Ok(parts) => parts,
                 Err(error) => {
                     trace!("Dropping frame with parse error: {:?}", error);
                     continue;
@@ -873,12 +884,13 @@ impl<DRIVER: Driver, TIMER: Timer, OBS: Observer> ProtocolLayer<DRIVER, TIMER, O
             let message_type = header.message_type();
 
             if let MessageType::Extended(msg_type) = message_type {
-                let ext_header_end = MSG_HEADER_SIZE + EXT_HEADER_SIZE;
-                let Ok(ext_header) = message::extended::ExtendedHeader::from_bytes(&buffer[MSG_HEADER_SIZE..length])
-                else {
-                    continue;
+                let (ext_header, payload) = match ExtendedHeader::split_from(after_header) {
+                    Ok(parts) => parts,
+                    Err(error) => {
+                        trace!("Dropping frame with parse error: {:?}", error);
+                        continue;
+                    }
                 };
-                let payload = &buffer[ext_header_end..length];
                 let total_size = ext_header.data_size();
                 let chunked = ext_header.chunked();
                 let chunk_number = ext_header.chunk_number();
@@ -932,7 +944,7 @@ impl<DRIVER: Driver, TIMER: Timer, OBS: Observer> ProtocolLayer<DRIVER, TIMER, O
                         return Err(RxError::UnsupportedMessage);
                     }
 
-                    if self.extended_rx_buffer.len() < total_size as usize {
+                    let Some(ext_payload) = self.extended_rx_buffer.get(..total_size as usize) else {
                         // Need more chunks - send chunk request per PD 3.2 Sec. 6.12.2.1.2.4
                         let next_chunk = self
                             .extended_rx_expected
@@ -941,10 +953,9 @@ impl<DRIVER: Driver, TIMER: Timer, OBS: Observer> ProtocolLayer<DRIVER, TIMER, O
                             .unwrap_or(1);
                         self.transmit_chunk_request(sop, msg_type, next_chunk).await?;
                         continue;
-                    }
+                    };
 
                     // All chunks received, parse payload.
-                    let ext_payload = &self.extended_rx_buffer[..total_size as usize];
                     let parsed_payload = Payload::Extended(Message::parse_extended_payload(msg_type, ext_payload));
 
                     self.extended_rx_expected = None;
@@ -957,7 +968,7 @@ impl<DRIVER: Driver, TIMER: Timer, OBS: Observer> ProtocolLayer<DRIVER, TIMER, O
             }
 
             // Non-extended or unchunked extended messages.
-            let message = match Message::from_bytes(&buffer[..length]) {
+            let message = match Message::from_bytes(frame.bytes) {
                 Ok(message) => message.with_sop(sop),
                 Err(error) => {
                     trace!("Dropping frame with parse error: {:?}", error);

@@ -155,8 +155,14 @@ impl ExtendedHeader {
     ///
     /// [`ParseError::InvalidLength`] for fewer than two bytes.
     pub fn from_bytes(buf: &[u8]) -> Result<Self, ParseError> {
-        match buf.first_chunk() {
-            Some(bytes) => Ok(Self(u16::from_le_bytes(*bytes))),
+        let (header, _) = Self::split_from(buf)?;
+        Ok(header)
+    }
+
+    /// Parse the extended header at the start of `buf`. Returns it with the data after it.
+    pub(crate) fn split_from(buf: &[u8]) -> Result<(Self, &[u8]), ParseError> {
+        match buf.split_first_chunk() {
+            Some((bytes, data)) => Ok((Self(u16::from_le_bytes(*bytes)), data)),
             None => Err(ParseError::InvalidLength {
                 expected: 2,
                 found: buf.len(),

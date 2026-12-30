@@ -166,18 +166,14 @@ impl Message {
     ///
     /// Returns (Header, ExtendedHeader, chunk_payload_data).
     pub fn parse_extended_chunk(data: &[u8]) -> Result<(Header, ExtendedHeader, &[u8]), ParseError> {
-        if data.len() < 4 {
+        let Some((&[header_0, header_1, ext_header_0, ext_header_1], chunk_payload)) = data.split_first_chunk() else {
             return Err(ParseError::InvalidLength {
                 expected: 4,
                 found: data.len(),
             });
-        }
-
-        let header = Header::from_bytes(&data[..2])?;
-        let ext_header = ExtendedHeader::from_bytes(&data[2..])?;
-
-        // Chunk payload starts after headers (2 + 2 = 4 bytes)
-        let chunk_payload = &data[4..];
+        };
+        let header = Header::from_array([header_0, header_1])?;
+        let ext_header = ExtendedHeader(u16::from_le_bytes([ext_header_0, ext_header_1]));
 
         Ok((header, ext_header, chunk_payload))
     }
@@ -188,18 +184,13 @@ impl Message {
     ///
     /// [`ParseError::InvalidLength`] for a frame with fewer bytes than its headers announce.
     pub fn from_bytes(data: &[u8]) -> Result<Self, ParseError> {
-        let Some((header, payload)) = data.split_at_checked(2) else {
-            return Err(ParseError::InvalidLength {
-                expected: 2,
-                found: data.len(),
-            });
-        };
-        let message = Self::new(Header::from_bytes(header)?);
+        let (header, payload) = Header::split_from(data)?;
+        let message = Self::new(header);
 
         match message.header.message_type() {
             MessageType::Control(_) => Ok(message),
             MessageType::Extended(message_type) => {
-                let ext_header = ExtendedHeader::from_bytes(payload)?;
+                let (ext_header, extended_data) = ExtendedHeader::split_from(payload)?;
                 let data_size = ext_header.data_size() as usize;
 
                 // Check if this is a true multi-chunk message that needs assembly
@@ -207,13 +198,12 @@ impl Message {
                 if ext_header.chunked() {
                     let is_chunk_request = ext_header.request_chunk();
                     let chunk_number = ext_header.chunk_number();
-                    let available_payload = payload.len().saturating_sub(2);
 
                     // Multi-chunk required if:
                     // - This is a chunk request, OR
                     // - Chunk number > 0 (continuation chunk), OR
                     // - Data size exceeds what's available in this chunk
-                    let needs_assembly = is_chunk_request || chunk_number > 0 || data_size > available_payload;
+                    let needs_assembly = is_chunk_request || chunk_number > 0 || data_size > extended_data.len();
 
                     if needs_assembly {
                         return Err(ParseError::ChunkedExtendedMessage {
@@ -225,14 +215,12 @@ impl Message {
                     }
                     // Otherwise, it's a single-chunk message - parse normally
                 }
-                if payload.len() < 2 + data_size {
+                let Some(payload_bytes) = extended_data.get(..data_size) else {
                     return Err(ParseError::InvalidLength {
                         expected: 2 + data_size,
                         found: payload.len(),
                     });
-                }
-
-                let payload_bytes = &payload[2..2 + data_size];
+                };
                 Ok(Self {
                     payload: Some(Payload::Extended(extended::Extended::parse(
                         message_type,

@@ -3,7 +3,6 @@
 //! Per PD 3.2 Sec. 6.4.
 use core::mem::size_of;
 
-use byteorder::{ByteOrder, LittleEndian};
 use heapless::VecView;
 
 use crate::protocol_layer::message::header::DataMessageType;
@@ -72,7 +71,6 @@ impl Data {
         payload: &[u8],
         state: &P,
     ) -> Result<super::Message, super::ParseError> {
-        let len = payload.len();
         message.payload = Some(Payload::Data(match message_type {
             DataMessageType::SourceCapabilities => Data::SourceCapabilities(source_capabilities::SourceCapabilities(
                 payload
@@ -80,14 +78,12 @@ impl Data {
                     .0
                     .iter()
                     .take(message.header.num_objects())
-                    .map(|buf| source_capabilities::parse_raw_pdo(LittleEndian::read_u32(buf)))
+                    .map(|pdo| source_capabilities::parse_raw_pdo(u32::from_le_bytes(*pdo)))
                     .collect(),
             )),
             DataMessageType::Request => {
-                if len != 4 {
-                    Data::Unknown
-                } else {
-                    let raw = request::RawDataObject(LittleEndian::read_u32(payload));
+                if let Ok(raw) = <[u8; PDO_SIZE]>::try_from(payload) {
+                    let raw = request::RawDataObject(u32::from_le_bytes(raw));
                     if let Some(t) = state.at_object_position(raw.object_position()) {
                         Data::Request(match t {
                             source_capabilities::Kind::FixedSupply | source_capabilities::Kind::VariableSupply => {
@@ -102,16 +98,20 @@ impl Data {
                     } else {
                         Data::Request(request::PowerSource::Unknown(raw))
                     }
+                } else {
+                    Data::Unknown
                 }
             }
             #[cfg(feature = "epr")]
             DataMessageType::EprRequest => {
                 let num_objects = message.header.num_objects();
-                trace!("EprRequest: num_objects={}, len={}", num_objects, len);
+                trace!("EprRequest: num_objects={}, len={}", num_objects, payload.len());
                 // Per PD 3.2 Sec. 6.4.9, EPR_Request always has 2 data objects
-                if num_objects == 2 && len >= 2 * PDO_SIZE {
-                    let rdo = LittleEndian::read_u32(&payload[..PDO_SIZE]);
-                    let raw_pdo = LittleEndian::read_u32(&payload[PDO_SIZE..2 * PDO_SIZE]);
+                if num_objects == 2
+                    && let [rdo, raw_pdo, ..] = payload.as_chunks::<PDO_SIZE>().0
+                {
+                    let rdo = u32::from_le_bytes(*rdo);
+                    let raw_pdo = u32::from_le_bytes(*raw_pdo);
                     trace!("EprRequest: rdo=0x{:08X}, pdo=0x{:08X}", rdo, raw_pdo);
 
                     // Parse the PDO (second object) using the standard PDO parser
@@ -127,18 +127,12 @@ impl Data {
                 }
             }
             #[cfg(feature = "epr")]
-            DataMessageType::EprMode => {
-                if len != PDO_SIZE {
-                    Data::Unknown
-                } else {
-                    let raw = LittleEndian::read_u32(payload);
-                    if epr_mode::Action::is_defined((raw >> 24) as u8) {
-                        Data::EprMode(epr_mode::EprModeDataObject(raw))
-                    } else {
-                        Data::Unknown
-                    }
+            DataMessageType::EprMode => match <[u8; PDO_SIZE]>::try_from(payload).map(u32::from_le_bytes) {
+                Ok(raw) if epr_mode::Action::is_defined((raw >> 24) as u8) => {
+                    Data::EprMode(epr_mode::EprModeDataObject(raw))
                 }
-            }
+                _ => Data::Unknown,
+            },
             DataMessageType::VendorDefined => {
                 match vendor_defined::VendorDefined::parse(payload, message.header.num_objects()) {
                     Some(vdm) => {

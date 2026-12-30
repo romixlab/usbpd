@@ -2,11 +2,10 @@
 //!
 //! Serialization of EPR source/sink capability lists, per PD 3.2 Sec. 6.5.15.
 
-use byteorder::{ByteOrder, LittleEndian};
 use heapless::{Vec, VecView};
 
 use crate::protocol_layer::message::data::sink_capabilities::SinkPowerDataObject;
-use crate::protocol_layer::message::data::source_capabilities::PowerDataObject;
+use crate::protocol_layer::message::data::source_capabilities::{PowerDataObject, parse_raw_pdo};
 use crate::protocol_layer::message::write;
 
 /// Append an EPR PDO list to `data`.
@@ -58,8 +57,6 @@ pub(crate) fn parse_pdos<const N: usize>(payload: &[u8]) -> Vec<PowerDataObject,
         .as_chunks::<4>()
         .0
         .iter()
-        .map(|buf| {
-            crate::protocol_layer::message::data::source_capabilities::parse_raw_pdo(LittleEndian::read_u32(buf))
-        })
+        .map(|pdo| parse_raw_pdo(u32::from_le_bytes(*pdo)))
         .collect()
 }

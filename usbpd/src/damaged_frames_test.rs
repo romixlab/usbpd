@@ -186,6 +186,48 @@ async fn test_receive_drops_damaged_frames() {
     }
 }
 
+/// A driver that reports a frame longer than the buffer, then a `Get_Source_Cap`.
+#[derive(Default)]
+struct TooLongFrame {
+    received: usize,
+    transmitted: Vec<Vec<u8>>,
+}
+
+impl Driver for TooLongFrame {
+    async fn wait_for_vbus(&mut self) {}
+
+    async fn receive(&mut self, buffer: &mut [u8]) -> Result<RxFrame, DriverRxError> {
+        self.received += 1;
+        let len = match self.received {
+            1 => buffer.len() + 1,
+            2 => 2,
+            _ => pending().await,
+        };
+        buffer[..2].copy_from_slice(&header(7, 3, 0, false));
+        Ok(RxFrame { sop: Sop::Sop, len })
+    }
+
+    async fn transmit(&mut self, _sop: Sop, data: &[u8]) -> Result<(), DriverTxError> {
+        self.transmitted.push(data.to_vec());
+        Ok(())
+    }
+
+    async fn transmit_hard_reset(&mut self) -> Result<(), DriverTxError> {
+        Ok(())
+    }
+}
+
+/// A length beyond the receive buffer is dropped as a damaged frame, without a GoodCRC.
+#[tokio::test]
+async fn test_receive_drops_frame_longer_than_buffer() {
+    let template = Header::new_template(DataRole::Dfp, PowerRole::Source, SpecificationRevision::R3_X);
+    let mut layer = ProtocolLayer::<_, DummyTimer>::new(TooLongFrame::default(), template, ());
+    let message = layer.receive_message().await.unwrap();
+    assert_eq!(message.header.message_id(), 3);
+    assert_eq!(layer.driver().received, 2);
+    assert_eq!(layer.driver().transmitted, [[0xA1, 0x07]]);
+}
+
 /// Per PD 3.2 Sec. 6.12.2.2.1.5, only a GoodCRC or the CRCReceiveTimer ends the wait: no retry, no error.
 #[tokio::test]
 async fn test_damaged_frame_does_not_end_good_crc_wait() {

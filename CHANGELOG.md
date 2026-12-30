@@ -17,8 +17,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Breaking: `ExtendedHeader::from_bytes` and `ExtendedControl::from_bytes` return `Result<Self, ParseError>`; callers handle `InvalidLength` (`usbpd PRL-8 damaged-frames`).
 - `Message::from_bytes` returns `InvalidLength` for a data message with fewer data objects than its header announces (`usbpd PRL-8 damaged-frames`).
 
+### Removed
+
+- The dependency on `byteorder` (`usbpd PRL-9 lengths-in-types`).
+
 ### Fixed
 
+- A frame that the driver reports as longer than the receive buffer is dropped and no longer panics (`usbpd PRL-9 lengths-in-types`).
 - Frames too short for their headers, and `Extended_Control` with under 2 data bytes, no longer panic (`usbpd PRL-8 damaged-frames`).
 - `EPR_Source_Capabilities` with over 11 PDOs, and reserved `EPR_Mode` actions or failure causes, no longer panic (`usbpd PRL-8 damaged-frames`).
 - A damaged frame gets no GoodCRC and no longer ends a wait for GoodCRC or a Chunk Request (`usbpd PRL-8 damaged-frames`).

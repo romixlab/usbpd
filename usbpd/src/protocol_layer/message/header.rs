@@ -104,13 +104,28 @@ impl Header {
 
     /// Parse a header from its binary representation, exactly two bytes.
     pub fn from_bytes(buf: &[u8]) -> Result<Self, ParseError> {
-        let Ok(bytes) = <[u8; 2]>::try_from(buf) else {
-            return Err(ParseError::InvalidLength {
+        match <[u8; 2]>::try_from(buf) {
+            Ok(bytes) => Self::from_array(bytes),
+            Err(_) => Err(ParseError::InvalidLength {
                 expected: 2,
                 found: buf.len(),
-            });
-        };
+            }),
+        }
+    }
 
+    /// Parse the header at the start of a frame. Returns it with the rest of the frame.
+    pub(crate) fn split_from(frame: &[u8]) -> Result<(Self, &[u8]), ParseError> {
+        match frame.split_first_chunk() {
+            Some((bytes, rest)) => Ok((Self::from_array(*bytes)?, rest)),
+            None => Err(ParseError::InvalidLength {
+                expected: 2,
+                found: frame.len(),
+            }),
+        }
+    }
+
+    /// Parse a header from its two bytes.
+    pub(crate) fn from_array(bytes: [u8; 2]) -> Result<Self, ParseError> {
         let header = Header(u16::from_le_bytes(bytes));
         // Validate spec_revision
         header.spec_revision()?;

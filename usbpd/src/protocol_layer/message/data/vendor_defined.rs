@@ -2,7 +2,6 @@
 //!
 //! Every conversion from raw bits is total: reserved or unknown values decode to a `Reserved` or `Other`
 //! variant that keeps the raw value, so a malformed VDM from the port partner can never panic.
-use byteorder::{ByteOrder, LittleEndian};
 use heapless::{Vec, VecView};
 use proc_bitfield::bitfield;
 
@@ -49,17 +48,16 @@ impl VendorDefined {
     ///
     /// Returns `None` if the payload holds no VDM header.
     pub fn parse(payload: &[u8], num_objects: usize) -> Option<Self> {
-        if payload.len() < VDO_SIZE || num_objects == 0 {
+        let vdos_announced = num_objects.checked_sub(1)?;
+        let [header, vdos @ ..] = payload.as_chunks::<VDO_SIZE>().0 else {
             return None;
-        }
+        };
 
-        let header = VdmHeader::from(LittleEndian::read_u32(&payload[..VDO_SIZE]));
-        let vdos = payload[VDO_SIZE..]
-            .as_chunks::<VDO_SIZE>()
-            .0
+        let header = VdmHeader::from(u32::from_le_bytes(*header));
+        let vdos = vdos
             .iter()
-            .take((num_objects - 1).min(MAX_VDOS))
-            .map(|buf| LittleEndian::read_u32(buf))
+            .take(vdos_announced.min(MAX_VDOS))
+            .map(|vdo| u32::from_le_bytes(*vdo))
             .collect();
 
         Some(Self { header, vdos })
