@@ -1,5 +1,7 @@
 //! Definition of counters, used for retry attempts, and message IDs.
 
+use core::num::NonZeroU8;
+
 /// Error variants for counter operations.
 #[non_exhaustive]
 #[derive(Debug)]
@@ -64,7 +66,9 @@ impl Counter {
 
     /// Set a new counter value, clamped to the maximum counter value.
     pub fn set(&mut self, value: u8) {
-        self.value = value % (self.max_value + 1);
+        // One more than the maximum: no counter type has a maximum of 255, where this would saturate.
+        let states = NonZeroU8::MIN.saturating_add(self.max_value);
+        self.value = value % states;
     }
 
     /// The current counter value.
