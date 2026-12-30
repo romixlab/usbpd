@@ -14,6 +14,8 @@ pub mod epr;
 pub mod message;
 #[cfg(kani)]
 mod proofs;
+#[cfg(test)]
+mod written_frames_test;
 
 use core::future::Future;
 use core::marker::PhantomData;
